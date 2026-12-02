@@ -155,7 +155,86 @@ def draw_spotify(p, size, ink="#000000"):
         p.drawPath(path)
 
 
-DRAWINGS = {"spotify": draw_spotify}
+def draw_claude(p, size):
+    """Il "sole" di Claude: raggi crema di lunghezza diversa su fondo corallo."""
+    import math
+    pen = QPen(QColor("#FAF9F5"))
+    pen.setCapStyle(Qt.RoundCap)
+    c = size / 2
+    for i in range(12):
+        a = math.radians(i * 30 + 8)
+        long_ = (0.33, 0.27, 0.31, 0.25)[i % 4]
+        pen.setWidthF(size * (0.075 if i % 2 == 0 else 0.062))
+        p.setPen(pen)
+        p.drawLine(QPointF(c + math.cos(a) * size * 0.05, c + math.sin(a) * size * 0.05),
+                   QPointF(c + math.cos(a) * size * long_, c + math.sin(a) * size * long_))
+
+
+def draw_chatgpt(p, size):
+    """Il "fiore" di OpenAI: sei anelli allungati intrecciati attorno al centro, bianco su nero."""
+    pen = QPen(QColor("#FFFFFF"))
+    pen.setWidthF(size * 0.05)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    c = size / 2
+    for i in range(6):
+        p.save()
+        p.translate(c, c)
+        p.rotate(i * 60)
+        p.drawRoundedRect(QRectF(-size * 0.09, -size * 0.30, size * 0.18, size * 0.36), size * 0.09, size * 0.09)
+        p.restore()
+
+
+def _star4(size, r, k=0.18):
+    """Stella a quattro punte con i lati curvi (come quella di Gemini)."""
+    c, path = size / 2, QPainterPath()
+    pts = [(c, c - r), (c + r, c), (c, c + r), (c - r, c)]
+    path.moveTo(*pts[0])
+    for i in range(4):
+        path.quadTo(c + (pts[i][0] + pts[(i + 1) % 4][0] - 2 * c) * k,
+                    c + (pts[i][1] + pts[(i + 1) % 4][1] - 2 * c) * k, *pts[(i + 1) % 4])
+    return path
+
+
+def draw_gemini(p, size):
+    g = QLinearGradient(size * 0.2, size * 0.8, size * 0.8, size * 0.2)
+    g.setColorAt(0, QColor("#1C7DFF"))
+    g.setColorAt(0.5, QColor("#6C8BF5"))
+    g.setColorAt(1, QColor("#C774E8"))
+    p.fillPath(_star4(size, size * 0.34), QBrush(g))
+
+
+def draw_copilot(p, size):
+    """Due petali colorati intrecciati, ispirati al logo di Copilot."""
+    for (x, y), cols in (((0.22, 0.18), ("#2870EA", "#1BC5D9")), ((0.40, 0.40), ("#FF9A3C", "#E043A0"))):
+        g = QLinearGradient(size * x, size * y, size * (x + 0.38), size * (y + 0.42))
+        g.setColorAt(0, QColor(cols[0]))
+        g.setColorAt(1, QColor(cols[1]))
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(g))
+        p.drawRoundedRect(QRectF(size * x, size * y, size * 0.38, size * 0.42), size * 0.13, size * 0.13)
+
+
+def draw_perplexity(p, size):
+    """Il segno di Perplexity: linee che si aprono dal centro come un libro, su fondo scuro."""
+    pen = QPen(QColor("#20B8CD"))
+    pen.setWidthF(size * 0.045)
+    pen.setJoinStyle(Qt.MiterJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    s = size
+    l, r, t, b, c = s * 0.27, s * 0.73, s * 0.2, s * 0.8, s * 0.5
+    p.drawLine(QPointF(l, s * 0.36), QPointF(r, s * 0.36))               # orizzontale in alto
+    p.drawLine(QPointF(c, t), QPointF(c, b))                             # asse
+    for x in (l, r):
+        p.drawLine(QPointF(x, t), QPointF(c, s * 0.36))                  # dall'alto verso il centro
+        p.drawLine(QPointF(c, s * 0.36), QPointF(x, s * 0.56))           # dal centro verso i lati
+        p.drawLine(QPointF(x, s * 0.36), QPointF(x, s * 0.70))           # lati
+        p.drawLine(QPointF(x, s * 0.70), QPointF(c, s * 0.52))
+
+
+DRAWINGS = {"spotify": draw_spotify, "claude": draw_claude, "chatgpt": draw_chatgpt, "gemini": draw_gemini,
+            "copilot": draw_copilot, "perplexity": draw_perplexity}
 
 
 def squircle_tile(size, bg, icon=None, letter=None, ink="#FFFFFF", draw=None):
@@ -170,6 +249,7 @@ def squircle_tile(size, bg, icon=None, letter=None, ink="#FFFFFF", draw=None):
     path = squircle_path(QRectF(0, 0, size, size), size * 0.36, n=5)
     p.fillPath(path, QColor(bg))
     if draw in DRAWINGS:
+        p.setClipPath(path)
         DRAWINGS[draw](p, size)
     elif icon is not None:
         s = size * 0.62
@@ -294,11 +374,11 @@ def it_short(dstr):
 class Store:
     DEFAULTS = {"ical_urls": [], "tasks": [], "notes": [], "apps": [],
                 "on_bottom": False, "side": "right", "theme": "dark", "hidden": [],
-                "presets": {}, "music": "", "collapsed": [], "lang": "it", "markets": ["spx"],
+                "presets": {}, "music": "", "ai": "", "collapsed": [], "lang": "it", "markets": ["spx"],
                 "custom_markets": [], "weather_loc": None, "hotkey": "Ctrl+Alt+D", "market_labels": "name"}
     # impostazioni (ripristinabili); il resto sono i tuoi contenuti: note, task, app, calendari,
     # località del meteo e titoli personalizzati
-    SETTINGS = ("on_bottom", "side", "theme", "hidden", "presets", "music", "collapsed", "lang", "markets",
+    SETTINGS = ("on_bottom", "side", "theme", "hidden", "presets", "music", "ai", "collapsed", "lang", "markets",
                 "hotkey", "market_labels")
 
     def __init__(self):
@@ -1303,14 +1383,61 @@ MUSIC = {
     "spotify": {"name": "Spotify", "color": "#1ED760", "glyph": "♫", "draw": "spotify",
                 "candidates": [r"%APPDATA%\Spotify\Spotify.exe", "spotify:"]},
 }
+# assistente IA preferito: l'app installata se c'è, altrimenti il sito
+AI_APPS = {
+    "claude": {"name": "Claude", "color": "#D97757", "glyph": "C", "draw": "claude",
+               "candidates": [r"%LOCALAPPDATA%\AnthropicClaude\claude.exe",
+                              r"shell:AppsFolder\Claude_pzs8sxrjxfjjc!Claude", "https://claude.ai/new"]},
+    "chatgpt": {"name": "ChatGPT", "color": "#000000", "glyph": "G", "draw": "chatgpt",
+                "candidates": [r"shell:AppsFolder\OpenAI.ChatGPT-Desktop_2p2nqsd0c76g0!ChatGPT",
+                               "https://chatgpt.com"]},
+    "gemini": {"name": "Gemini", "color": "#FFFFFF", "glyph": "G", "draw": "gemini",
+               "candidates": ["https://gemini.google.com/app"]},
+    "copilot": {"name": "Copilot", "color": "#F3F3F3", "glyph": "C", "draw": "copilot",
+                "candidates": ["ms-copilot:", "https://copilot.microsoft.com"]},
+    "perplexity": {"name": "Perplexity", "color": "#091717", "glyph": "P", "draw": "perplexity",
+                   "candidates": [r"%LOCALAPPDATA%\Programs\Perplexity\Perplexity.exe",
+                                  "https://www.perplexity.ai"]},
+}
+
+
+def protocol_registered(scheme):
+    """True se un programma gestisce i link "scheme:" (es. claude:, ms-copilot:)."""
+    if SYSTEM != "Windows":
+        return False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, scheme) as k:
+            winreg.QueryValueEx(k, "URL Protocol")
+        return True
+    except OSError:
+        return False
+
+
+def candidate_available(c):
+    """Il candidato c'è su questo PC? Percorso esistente, app dello Store installata, link gestito da un'app."""
+    if os.path.exists(os.path.expanduser(os.path.expandvars(c))):
+        return True
+    low = c.lower()
+    if low.startswith("shell:appsfolder\\"):  # app dello Store: ha la sua cartella in %LOCALAPPDATA%\Packages
+        family = c.split("\\", 1)[1].split("!")[0]
+        return (Path(os.environ.get("LOCALAPPDATA", "")) / "Packages" / family).is_dir()
+    if low.startswith(("http://", "https://")):
+        return False
+    scheme = low.split(":", 1)[0] if ":" in low else ""
+    return len(scheme) > 1 and protocol_registered(scheme)
 
 
 def resolve_target(candidates):
-    """Primo percorso esistente; altrimenti il primo indirizzo/URI (spotify:, shell:…)."""
+    """Il primo candidato presente sul PC (programma, app dello Store, link gestito);
+    altrimenti il primo indirizzo/URI (sito web, spotify:, shell:…)."""
     for c in candidates:
-        p = os.path.expanduser(os.path.expandvars(c))
-        if os.path.exists(p):
-            return p
+        if candidate_available(c):
+            p = os.path.expanduser(os.path.expandvars(c))
+            return p if os.path.exists(p) else c
+    for c in candidates:
+        if c.lower().startswith(("http://", "https://", "ms-")):  # siti e link di Windows (ms-screenclip:)
+            return c
     for c in candidates:
         if c.lower().startswith("shell:") or is_link(c):
             return c
@@ -1425,6 +1552,8 @@ class Dock(Panel):
         defs = [PRESETS[k] for k in PRESETS if presets.get(k)]
         if d.get("music") in MUSIC:
             defs.append(MUSIC[d["music"]])
+        if d.get("ai") in AI_APPS:
+            defs.append(AI_APPS[d["ai"]])
         for p in defs:
             if "choices" in p:  # app con più scelte: apre il fumetto
                 b = self._tile(p["name"], p.get("tip") or _("Scegli cosa aprire"),
@@ -2746,6 +2875,9 @@ class SettingsPanel(Panel):
         self.lay.addLayout(grid)
         self.music_btns = self.segmented(_("Musica preferita"), [("", _("Nessuna"))] + [(k, v["name"]) for k, v in MUSIC.items()],
                                          main.set_music, stacked=True)
+        self.ai_btns = self.segmented(_("Assistente IA preferito"),
+                                      [("", _("Nessuno"))] + [(k, v["name"]) for k, v in AI_APPS.items()],
+                                      main.set_ai, stacked=True)
 
         self.section(_("Altro"))
         row = QHBoxLayout()
@@ -2808,6 +2940,7 @@ class SettingsPanel(Panel):
         for group, value in ((self.side_btns, "left" if d.get("side") == "left" else "right"),
                              (self.theme_btns, d.get("theme") if d.get("theme") in ("light", "glass") else "dark"),
                              (self.music_btns, d.get("music") if d.get("music") in MUSIC else ""),
+                             (self.ai_btns, d.get("ai") if d.get("ai") in AI_APPS else ""),
                              (self.lang_btns, language()),
                              (self.mlabel_btns, "symbol" if d.get("market_labels") == "symbol" else "name")):
             for k, b in group.items():
@@ -3249,6 +3382,11 @@ class Main(QMainWindow):
 
     def set_music(self, key):
         self.store.data["music"] = key
+        self.store.save()
+        self.dock.render()
+
+    def set_ai(self, key):
+        self.store.data["ai"] = key
         self.store.save()
         self.dock.render()
 

@@ -71,6 +71,7 @@ notes, calendar, tasks, the weather, the markets and your favourite apps one gla
   - **Epic Pen**
   - **Windows screenshot** (Snipping Tool)
   - **Favourite music app**: VLC, iTunes or Spotify (with its logo)
+  - **Favourite AI assistant**: Claude, ChatGPT, Gemini, Copilot or Perplexity, each with its logo; it opens the desktop app when it is installed, the website otherwise
   - your own apps through `config.local.json` (see below), also tiles that open a small **menu of choices** (for example several profiles or versions of the same program)
 
 ### Privacy
