@@ -1630,30 +1630,51 @@ class Dock(Panel):
         d = self.store.data
         presets = {**PRESET_DEFAULTS, **d.get("presets", {})}
         out = []
-        defs = [PRESETS[k] for k in PRESETS if presets.get(k)]
+        # (dove sta l'interruttore nelle impostazioni, definizione)
+        defs = [(("preset", k), PRESETS[k]) for k in PRESETS if presets.get(k)]
         if d.get("music") in MUSIC:
-            defs.append(MUSIC[d["music"]])
+            defs.append((("music",), MUSIC[d["music"]]))
         if d.get("ai") in AI_APPS:
-            defs.append(AI_APPS[d["ai"]])
-        for p in defs:
+            defs.append((("ai",), AI_APPS[d["ai"]]))
+        for kind, p in defs:
             if "choices" in p:  # app con più scelte: apre il fumetto
                 b = self._tile(p["name"], p.get("tip") or _("Scegli cosa aprire"),
                                squircle_tile(TILE, p["color"], letter=p["glyph"], ink=p.get("ink", "#FFFFFF")))
-                b.clicked.connect(lambda _c=False, btn=b, ch=p["choices"]: self.show_choices(btn, ch))
-                out.append(b)
-                continue
-            target = resolve_target(p["candidates"])
-            if not target:
-                b = self._tile(p["name"], _("{name}: non trovato su questo computer", name=p["name"]),
-                               squircle_tile(TILE, T["surface2"], letter=p["glyph"], ink=T["muted"]))
-                b.clicked.connect(lambda _c=False, n=p["name"]: QMessageBox.information(
-                    self, APP_NAME, _("Non trovo {name} su questo computer.", name=n)))
+                action = lambda btn=b, ch=p["choices"]: self.show_choices(btn, ch)
             else:
-                b = self._tile(p["name"], _("Apri {name}", name=p["name"]),
-                               squircle_tile(TILE, p["color"], letter=p["glyph"], draw=p.get("draw")))
-                b.clicked.connect(lambda _c=False, t=target: self.run(t))
+                target = resolve_target(p["candidates"])
+                if not target:
+                    b = self._tile(p["name"], _("{name}: non trovato su questo computer", name=p["name"]),
+                                   squircle_tile(TILE, T["surface2"], letter=p["glyph"], ink=T["muted"]))
+                    action = lambda n=p["name"]: QMessageBox.information(
+                        self, APP_NAME, _("Non trovo {name} su questo computer.", name=n))
+                else:
+                    b = self._tile(p["name"], _("Apri {name}", name=p["name"]),
+                                   squircle_tile(TILE, p["color"], letter=p["glyph"], draw=p.get("draw")))
+                    action = lambda t=target: self.run(t)
+            # in configurazione (o con il tasto destro) si può togliere dalla dock
+            b.clicked.connect(lambda _c=False, btn=b, k=kind, a=action:
+                              self.builtin_menu(k, btn, QPoint(btn.width() // 2, btn.height() // 2))
+                              if self.editing else a())
+            b.setContextMenuPolicy(Qt.CustomContextMenu)
+            b.customContextMenuRequested.connect(lambda pos, btn=b, k=kind: self.builtin_menu(k, btn, pos))
             out.append(b)
         return out
+
+    def builtin_menu(self, kind, btn, pos):
+        """Menu di un'app predefinita: la toglie spegnendola come nelle impostazioni."""
+        m = QMenu(self)
+        rm = m.addAction(_("Rimuovi"))
+        if m.exec(btn.mapToGlobal(pos)) != rm:
+            return
+        main = self.window()
+        if kind[0] == "preset":
+            main.set_preset(kind[1], False)
+        elif kind[0] == "music":
+            main.set_music("")
+        else:
+            main.set_ai("")
+        main.settings.sync()
 
     def show_choices(self, btn, choices):
         pop = ChoicePopup(self.window(), choices, self.pick_choice)
@@ -2966,8 +2987,10 @@ class SettingsPanel(Panel):
         grid = QGridLayout()
         grid.setSpacing(4)
         items = [(k, PRESETS[k]["name"]) for k in PRESETS]
+        self.preset_cbs = {}
         for i, (key, name) in enumerate(items):
             cb = QCheckBox(name)
+            self.preset_cbs[key] = cb
             cb.setChecked(bool(presets.get(key)))
             cb.toggled.connect(lambda on, k=key: main.set_preset(k, on))
             grid.addWidget(cb, i // 2, i % 2)
@@ -3044,6 +3067,12 @@ class SettingsPanel(Panel):
                              (self.mlabel_btns, "symbol" if d.get("market_labels") == "symbol" else "name")):
             for k, b in group.items():
                 b.setChecked(k == value)
+        presets = {**PRESET_DEFAULTS, **d.get("presets", {})}
+        for k, cb in self.preset_cbs.items():
+            if cb.isChecked() != bool(presets.get(k)):
+                cb.blockSignals(True)
+                cb.setChecked(bool(presets.get(k)))
+                cb.blockSignals(False)
 
 
 # ---------------------------------------------------------------- finestra

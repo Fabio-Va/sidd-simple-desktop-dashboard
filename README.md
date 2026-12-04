@@ -67,6 +67,7 @@ notes, calendar, tasks, the weather, the markets and your favourite apps one gla
 - Links to well-known sites (about 160: LinkedIn, Gmail, GitHub, YouTube, Netflix, Amazon…) get the **brand colour** of the site; other sites show their own **favicon**, downloaded once from the site itself and kept in the data folder
 - Tiles align to the right when the sidebar is docked right
 - Press the ⚙ gear to enter **configuration mode**: add programs or links, right-click a tile to move, rename or remove it
+- Built-in tiles (below) can be removed the same way, with a right-click or a click in configuration mode; they come back from the settings
 - Built-in apps you can switch on in the settings:
   - **Epic Pen**
   - **Windows screenshot** (Snipping Tool)
