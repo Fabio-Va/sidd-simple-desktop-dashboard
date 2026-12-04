@@ -40,7 +40,7 @@ from PySide6.QtCore import (Qt, QTimer, QDate, QUrl, QObject, Signal, QRunnable,
                             QStandardPaths, QLocale, QPointF, QRectF, QSize, QFileInfo, QByteArray)
 from PySide6.QtGui import (QDesktopServices, QTextCharFormat, QColor, QPainter, QPen, QPainterPath,
                            QFont, QLinearGradient, QBrush, QIcon, QAction, QPixmap, QKeySequence,
-                           QShortcut, QGuiApplication, QPalette)
+                           QShortcut, QGuiApplication, QPalette, QImage)
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton,
                                QToolButton, QHBoxLayout, QVBoxLayout, QGridLayout, QCalendarWidget,
                                QListWidget, QListWidgetItem, QLineEdit, QDateEdit, QCheckBox,
@@ -1401,6 +1401,87 @@ AI_APPS = {
 }
 
 
+def site_host(url):
+    """Sito di un link web (senza "www."), oppure "" se non è un indirizzo http/https."""
+    from urllib.parse import urlparse
+    if not url.lower().startswith(("http://", "https://")):
+        return ""
+    return (urlparse(url).hostname or "").lower().removeprefix("www.")
+
+
+def largest_image(data):
+    """L'immagine più grande contenuta nei dati (un .ico ne ha di più misure), o None."""
+    from PySide6.QtCore import QBuffer
+    from PySide6.QtGui import QImageReader
+    buf = QBuffer()
+    buf.setData(QByteArray(data))
+    buf.open(QBuffer.ReadOnly)
+    reader = QImageReader(buf)
+    best = None
+    for _i in range(max(1, reader.imageCount())):
+        img = reader.read()
+        if not img.isNull() and (best is None or img.width() > best.width()):
+            best = img
+        if not reader.jumpToNextImage():
+            break
+    return best
+
+
+def fetch_favicon(url, dest):
+    """Scarica l'icona di un sito, dal sito stesso, e la salva come PNG in dest.
+    Preferisce le icone grandi dichiarate nella pagina (apple-touch-icon, icon con sizes), poi /favicon.ico."""
+    import base64
+    from html.parser import HTMLParser
+    from urllib.parse import urljoin
+    hdr = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) SiDD/" + APP_VERSION}
+    found = []  # (punteggio, indirizzo)
+
+    class Links(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            if tag != "link":
+                return
+            a = {k.lower(): (v or "") for k, v in attrs}
+            rel, href = a.get("rel", "").lower(), a.get("href", "").strip()
+            if "icon" not in rel or not href or "mask-icon" in rel:
+                return
+            if href.lower().split("?")[0].endswith(".svg") or "svg" in a.get("type", ""):
+                return  # le SVG non si possono leggere
+            sizes = [int(s.split("x")[0]) for s in a.get("sizes", "").lower().split() if s.split("x")[0].isdigit()]
+            score = max(sizes) if sizes else (180 if "apple-touch" in rel else 32)
+            found.append((min(score, 256), href))  # oltre 256 px non serve: le ridimensiono comunque
+
+    base = url
+    try:
+        r = requests.get(url, headers=hdr, timeout=12)
+        base = r.url
+        if "html" in r.headers.get("Content-Type", "html"):
+            Links().feed(r.text[:400_000])
+    except Exception:  # noqa: BLE001 - provo comunque /favicon.ico
+        pass
+    cands = [h for _s, h in sorted(found, key=lambda x: -x[0])] + ["/favicon.ico"]
+    for href in cands:
+        try:
+            if href.startswith("data:image/") and ";base64," in href:
+                data = base64.b64decode(href.split(",", 1)[1])
+            else:
+                rr = requests.get(urljoin(base, href), headers=hdr, timeout=12)
+                rr.raise_for_status()
+                data = rr.content
+            img = largest_image(data)
+            if img is not None and img.width() >= 16:
+                if img.width() > 256:
+                    img = img.scaled(256, 256, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                Path(dest).parent.mkdir(parents=True, exist_ok=True)
+                img.save(str(dest), "PNG")
+                return str(dest)
+        except Exception:  # noqa: BLE001 - provo la prossima
+            continue
+    raise RuntimeError("nessuna icona per " + url)
+
+
+_favicon_tried = set()  # siti già cercati in questa sessione (anche se non hanno un'icona)
+
+
 def protocol_registered(scheme):
     """True se un programma gestisce i link "scheme:" (es. claude:, ms-copilot:)."""
     if SYSTEM != "Windows":
@@ -1599,6 +1680,8 @@ class Dock(Panel):
                 icon = squircle_tile(TILE, T["surface2"], icon=self.icons.icon(QFileInfo(path)))
             elif brand := brand_for(a["target"]):  # sito noto: il colore del suo marchio
                 icon = squircle_tile(TILE, brand[0], letter=name[:1].upper(), ink=brand[1], draw=brand[2])
+            elif fav := self.favicon(a["target"]):  # altri siti: la loro icona su fondo bianco
+                icon = squircle_tile(TILE, "#FFFFFF", icon=fav)
             else:
                 icon = squircle_tile(TILE, ICON_BG[sum(map(ord, name)) % len(ICON_BG)], letter=name[:1].upper())
             b = self._tile(name, _("Apri {name}", name=name) + f"\n{a['target']}", icon)
@@ -1610,6 +1693,22 @@ class Dock(Panel):
         self.grid.setVisible(bool(tiles))
         self.grid.align_right = self.store.data.get("side") != "left"
         self.grid.set_items(tiles)
+
+    def favicon(self, url):
+        """Icona del sito dalla cache; se manca la scarica in background e poi ridisegna le app."""
+        host = site_host(url)
+        if not host:
+            return None
+        path = self.store.dir / "favicons" / (host + ".png")
+        if path.exists():
+            ic = QIcon(str(path))
+            return None if ic.isNull() else ic
+        if host not in _favicon_tried:
+            _favicon_tried.add(host)
+            run_bg(fetch_favicon, (url, path),
+                   lambda _p: (_windows[-1].dock if _windows else self).render(),  # la finestra attuale
+                   lambda m, h=host: log_error("App", f"icona di {h}: {m}"))
+        return None
 
     def run(self, target):
         try:

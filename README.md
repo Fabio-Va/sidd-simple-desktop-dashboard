@@ -64,7 +64,7 @@ notes, calendar, tasks, the weather, the markets and your favourite apps one gla
 
 ### App launcher
 - One-click tiles for **programs, files and links** (also URI schemes such as `spotify:` or `steam://`), with their system icons
-- Links to well-known sites (about 160: LinkedIn, Gmail, GitHub, YouTube, Netflix, Amazon…) get the **brand colour** of the site
+- Links to well-known sites (about 160: LinkedIn, Gmail, GitHub, YouTube, Netflix, Amazon…) get the **brand colour** of the site; other sites show their own **favicon**, downloaded once from the site itself and kept in the data folder
 - Tiles align to the right when the sidebar is docked right
 - Press the ⚙ gear to enter **configuration mode**: add programs or links, right-click a tile to move, rename or remove it
 - Built-in apps you can switch on in the settings:
@@ -76,7 +76,7 @@ notes, calendar, tasks, the weather, the markets and your favourite apps one gla
 
 ### Privacy
 - Everything stays on your PC in `%APPDATA%\SiDD\data.json` (settings → "Data folder")
-- The only connections are to Google Calendar (your iCal address), Open-Meteo (weather for the location you set), Yahoo Finance/Stooq (market data), the GitHub API (update check) and, only when you send a bug report, the report form service
+- The only connections are to Google Calendar (your iCal address), Open-Meteo (weather for the location you set), Yahoo Finance/Stooq (market data), the GitHub API (update check), the sites you add as app links (once, to get their icon) and, only when you send a bug report, the report form service
 
 ![Settings](docs/screenshot-settings.png)
 
