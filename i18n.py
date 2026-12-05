@@ -569,6 +569,18 @@ TEXTS = {
         "es": "Doble clic en una comida para cambiarla, clic derecho para lo demás. La compra se recalcula sola.",
         "zh": "双击一餐进行修改，右键查看更多操作。购物清单会自动更新。"},
 
+    # --- larghezza e finestra
+    "Allarga la dashboard": {"en": "Widen the dashboard", "fr": "Élargir le tableau de bord",
+                             "es": "Ensanchar el panel", "zh": "加宽仪表板"},
+    "Torna alla larghezza normale": {"en": "Back to normal width", "fr": "Revenir à la largeur normale",
+                                     "es": "Volver al ancho normal", "zh": "恢复正常宽度"},
+    "Stacca: usala come una normale finestra a schermo intero": {
+        "en": "Detach: use it as a normal full-screen window",
+        "fr": "Détacher : l’utiliser comme une fenêtre normale en plein écran",
+        "es": "Separar: úsalo como una ventana normal a pantalla completa", "zh": "分离：作为普通的全屏窗口使用"},
+    "Riaggancia al bordo dello schermo": {"en": "Dock back to the screen edge", "fr": "Rattacher au bord de l’écran",
+                                          "es": "Volver a anclar al borde de la pantalla", "zh": "重新停靠到屏幕边缘"},
+
     # --- impostazioni a schede
     "Generale": {"en": "General", "fr": "Général", "es": "General", "zh": "常规"},
     "Titoli": {"en": "Instruments", "fr": "Instruments", "es": "Instrumentos", "zh": "品种"},

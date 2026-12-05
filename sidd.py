@@ -89,6 +89,7 @@ NOTE_INK = "#26261F"
 FONT = '"Segoe UI Variable Text", "Segoe UI", "SF Pro Text", sans-serif'
 FONT_DISPLAY = '"Segoe UI Variable Display", "Segoe UI", "SF Pro Display", sans-serif'
 DOCK_WIDTH = 0.30  # frazione della larghezza dello schermo
+WIDE_WIDTH = 0.50  # con il tasto «allarga»
 T = LIGHT  # tema attivo, impostato all'avvio
 
 
@@ -391,11 +392,12 @@ class Store:
     DEFAULTS = {"ical_urls": [], "tasks": [], "notes": [], "apps": [],
                 "on_bottom": False, "side": "right", "theme": "dark", "hidden": ["meals"],
                 "presets": {}, "music": "", "ai": "", "collapsed": [], "lang": "it", "markets": ["spx"],
-                "custom_markets": [], "weather_loc": None, "hotkey": "Ctrl+Alt+D", "market_labels": "name"}
+                "custom_markets": [], "weather_loc": None, "hotkey": "Ctrl+Alt+D", "market_labels": "name",
+                "wide": False, "detached": False}
     # impostazioni (ripristinabili); il resto sono i tuoi contenuti: note, task, app, calendari,
     # località del meteo e titoli personalizzati
     SETTINGS = ("on_bottom", "side", "theme", "hidden", "presets", "music", "ai", "collapsed", "lang", "markets",
-                "hotkey", "market_labels")
+                "hotkey", "market_labels", "wide", "detached")
 
     def __init__(self):
         base = QStandardPaths.writableLocation(QStandardPaths.AppDataLocation)
@@ -956,8 +958,12 @@ def toggle_window():
     if w.isVisible() and not w.isMinimized():
         w.hide()
     else:
-        w.showNormal()
-        w.dock_to_screen()
+        if w.store.data.get("detached"):  # riappare com'era (massimizzata o no)
+            w.setWindowState(w.windowState() & ~Qt.WindowMinimized)
+            w.show()
+        else:
+            w.showNormal()
+            w.dock_to_screen()
         w.raise_()
         w.activateWindow()
 
@@ -3753,7 +3759,11 @@ def rebuild_window(old):
     sync_custom_markets(old.store)
     new = Main(old.store, config=old.gear.isChecked())
     _windows.append(new)
-    new.show()
+    if old.store.data.get("detached") and not old.isMaximized():
+        new.setGeometry(old.geometry())  # staccata e ridimensionata a mano: resta com'era
+        new.show()
+    else:
+        new.show_in_mode()
     old.hide()
     if old in _windows:
         _windows.remove(old)
@@ -3767,8 +3777,8 @@ class Main(QMainWindow):
         self.t = T
         self.setWindowTitle(APP_NAME)
         self.setStyleSheet(stylesheet(self.t))
-        # barra laterale senza cornice, agganciata al bordo dello schermo
-        self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint | Qt.WindowMinimizeButtonHint)
+        # barra laterale senza cornice agganciata al bordo, oppure finestra normale («staccata»)
+        self.setWindowFlags(self.window_flags())
         if self.t["glass"]:  # vetro: finestra trasparente, sfocata da Windows (vedi showEvent)
             self.setAttribute(Qt.WA_TranslucentBackground)
         root = QWidget()
@@ -3810,9 +3820,28 @@ class Main(QMainWindow):
         close.setToolTip(_("Chiudi SiDD"))
         close.setCursor(Qt.PointingHandCursor)
         close.clicked.connect(self.quit_app)
+        # più larga / finestra normale
+        self.wide_btn = QToolButton()
+        self.wide_btn.setObjectName("round")
+        self.wide_btn.setText("↔")
+        self.wide_btn.setCursor(Qt.PointingHandCursor)
+        self.wide_btn.setCheckable(True)
+        self.wide_btn.setChecked(bool(store.data.get("wide")))
+        self.wide_btn.toggled.connect(self.set_wide)
+        self.detach_btn = QToolButton()
+        self.detach_btn.setObjectName("round")
+        self.detach_btn.setText("⛶")
+        self.detach_btn.setCursor(Qt.PointingHandCursor)
+        self.detach_btn.setCheckable(True)
+        self.detach_btn.setChecked(bool(store.data.get("detached")))
+        self.detach_btn.toggled.connect(self.set_detached)
+        self.mini_btn, self.close_btn = mini, close
+        row.addWidget(self.wide_btn)
+        row.addWidget(self.detach_btn)
         row.addWidget(mini)
         row.addWidget(gear)
         row.addWidget(close)
+        self.sync_window_buttons()
         btns.addLayout(row)
         head.addLayout(btns)
         outer.addLayout(head)
@@ -3823,9 +3852,15 @@ class Main(QMainWindow):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.NoFrame)
         content = QWidget()
-        col = QVBoxLayout(content)
-        col.setContentsMargins(0, 2, 8, 16)
-        col.setSpacing(12)
+        cols = QHBoxLayout(content)  # una colonna; due quando la finestra è molto larga
+        cols.setContentsMargins(0, 2, 8, 16)
+        cols.setSpacing(12)
+        self.col_a, self.col_b = QVBoxLayout(), QVBoxLayout()
+        for c in (self.col_a, self.col_b):
+            c.setContentsMargins(0, 0, 0, 0)
+            c.setSpacing(12)
+            cols.addLayout(c, 1)
+        self.two_cols = None
         scroll.setWidget(content)
         # le impostazioni si aprono sopra la colonna (overlay), non come scheda in fondo
         body = QWidget()
@@ -3865,7 +3900,9 @@ class Main(QMainWindow):
         self.stack.addWidget(self.overlay)
         self.stack.setCurrentWidget(scroll)
         self.overlay.hide()
-        self.pair = pair = QHBoxLayout()  # calendario | task
+        self.pair_w = QWidget()
+        self.pair = pair = QHBoxLayout(self.pair_w)  # calendario | task
+        pair.setContentsMargins(0, 0, 0, 0)
         pair.setSpacing(12)
         pair.addWidget(self.calp, 1)
         pair.addWidget(self.tasksp, 1)
@@ -3874,12 +3911,7 @@ class Main(QMainWindow):
             w.enable_collapse(store, key)
             w.collapsedChanged.connect(self.align_pair)
         self.align_pair()
-        col.addWidget(self.notes)
-        col.addLayout(pair)
-        col.addWidget(self.meals)
-        col.addWidget(self.weather)
-        col.addWidget(self.market)
-        col.addStretch(1)
+        self.arrange_columns(False)
 
         self.tick()
         t1 = QTimer(self, interval=15_000); t1.timeout.connect(self.tick); t1.start()
@@ -3892,8 +3924,6 @@ class Main(QMainWindow):
         QTimer.singleShot(200, self.calp.refresh)
         QTimer.singleShot(300, self.market.refresh)
 
-        if store.data.get("on_bottom"):
-            self.setWindowFlag(Qt.WindowStaysOnBottomHint, True)
         self.apply_visibility()
         self.dock_to_screen()
         app = QGuiApplication.instance()
@@ -4183,12 +4213,83 @@ class Main(QMainWindow):
         # i colori sono "cotti" nei widget: ricostruisco la finestra col nuovo tema
         QTimer.singleShot(0, lambda: rebuild_window(self))
 
+    # ---- barra agganciata, più larga o finestra normale
+    TWO_COLUMNS_FROM = 1100  # larghezza della finestra da cui i pannelli vanno su due colonne
+
+    def arrange_columns(self, two):
+        """Una colonna (barra) o due (finestra larga): note, calendario e task a sinistra; pasti, meteo e
+        mercati a destra."""
+        if two == self.two_cols:
+            return
+        self.two_cols = two
+        for c in (self.col_a, self.col_b):
+            while c.count():
+                c.takeAt(0)
+        left = [self.notes, self.pair_w]
+        right = [self.meals, self.weather, self.market]
+        for w in left + (right if not two else []):
+            self.col_a.addWidget(w)
+        self.col_a.addStretch(1)
+        if two:
+            for w in right:
+                self.col_b.addWidget(w)
+            self.col_b.addStretch(1)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.arrange_columns(e.size().width() >= self.TWO_COLUMNS_FROM)
+
+    def window_flags(self):
+        if self.store.data.get("detached"):
+            return Qt.Window  # cornice, titolo e i soliti pulsanti di Windows
+        flags = Qt.Window | Qt.FramelessWindowHint | Qt.WindowMinimizeButtonHint
+        if self.store.data.get("on_bottom"):
+            flags |= Qt.WindowStaysOnBottomHint
+        return flags
+
+    def show_in_mode(self):
+        """Mostra la finestra com'è impostata: staccata parte a schermo intero (massimizzata)."""
+        if self.store.data.get("detached"):
+            self.showMaximized()
+        else:
+            self.showNormal()
+            self.dock_to_screen()
+
+    def sync_window_buttons(self):
+        detached = bool(self.store.data.get("detached"))
+        self.wide_btn.setVisible(not detached)  # staccata si ridimensiona come ogni finestra
+        self.mini_btn.setVisible(not detached)  # ci sono già quelli della barra del titolo
+        self.close_btn.setVisible(not detached)
+        self.wide_btn.setToolTip(_("Torna alla larghezza normale") if self.store.data.get("wide")
+                                 else _("Allarga la dashboard"))
+        self.detach_btn.setToolTip(_("Riaggancia al bordo dello schermo") if detached
+                                   else _("Stacca: usala come una normale finestra a schermo intero"))
+
+    def set_wide(self, on):
+        self.store.data["wide"] = on
+        self.store.save()
+        self.sync_window_buttons()
+        self.dock_to_screen()
+
+    def set_detached(self, on):
+        self.store.data["detached"] = on
+        self.store.save()
+        self.sync_window_buttons()
+        self.setMinimumSize(0, 0)
+        self.setMaximumSize(16777215, 16777215)  # toglie la misura fissa della barra
+        self.setWindowFlags(self.window_flags())  # nasconde la finestra: va rimostrata
+        if on:
+            self.setMinimumSize(420, 480)
+        self.show_in_mode()
+
     def dock_to_screen(self):
+        if self.store.data.get("detached"):
+            return  # finestra normale: posizione e misura le decide chi la usa
         scr = QGuiApplication.primaryScreen()
         if scr is None:
             return
         g = scr.availableGeometry()  # schermo meno la barra delle applicazioni
-        w = round(g.width() * DOCK_WIDTH)
+        w = round(g.width() * (WIDE_WIDTH if self.store.data.get("wide") else DOCK_WIDTH))
         x = g.left() if self.store.data.get("side") == "left" else g.right() - w + 1
         self.setMinimumSize(0, 0)
         self.setGeometry(x, g.top(), w, g.height())
@@ -4226,9 +4327,10 @@ class Main(QMainWindow):
     def set_on_bottom(self, on):
         self.store.data["on_bottom"] = on
         self.store.save()
-        self.setWindowFlag(Qt.WindowStaysOnBottomHint, on)
-        self.show()
-        self.dock_to_screen()
+        if not self.store.data.get("detached"):  # staccata è una finestra come le altre
+            self.setWindowFlag(Qt.WindowStaysOnBottomHint, on)
+            self.show()
+            self.dock_to_screen()
 
     def toggle_autostart(self, on):
         try:
@@ -4290,7 +4392,7 @@ def main():
     set_global_hotkey(store.data.get("hotkey") or "")
     win = Main(store)
     _windows.append(win)
-    win.show()
+    win.show_in_mode()
 
     def external(kind):
         w = _windows[-1] if _windows else None

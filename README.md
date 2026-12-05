@@ -18,6 +18,8 @@ notes, calendar, tasks, the weather, the markets and your favourite apps one gla
 - Every card can be **collapsed** with its chevron, or **hidden** from the settings; the state is remembered
 - Optional "stay on the desktop, below other windows" mode
 - Starts with Windows (optional), minimizes with the – button and closes with ✕
+- **↔ Widen**: the sidebar grows to half the screen; press it again to go back to 30%
+- **⛶ Detach**: SiDD becomes a normal window (title bar, resizable, maximized at first); press it again to dock it back to the edge. When the window is wide enough the panels sit in **two columns**
 - Settings open **over the column**, with a **tab per panel** (General, Notes, Calendar, Tasks, Meals, Weather, Markets, Apps); each tab can show or hide its panel. The app dock stays pinned at the bottom
 - Errors (no connection, data not available) show as a small **red dot** next to the card title instead of filling the card; settings → "Export error log" saves the details
 - If another program changes `data.json` (for example a script editing the notes), SiDD reloads it instead of overwriting it
