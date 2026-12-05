@@ -15,6 +15,7 @@ import uuid
 import random
 import shutil
 import bisect
+import html
 import platform
 import subprocess
 import datetime as dt
@@ -37,7 +38,7 @@ except ImportError:  # pragma: no cover
 
 from PySide6.QtCore import (Qt, QTimer, QDate, QUrl, QObject, Signal, QRunnable, QThreadPool, QPoint,
                             QAbstractNativeEventFilter, QUrlQuery, QEvent, QFileSystemWatcher,
-                            QStandardPaths, QLocale, QPointF, QRectF, QSize, QFileInfo, QByteArray)
+                            QStandardPaths, QLocale, QPointF, QRectF, QSize, QFileInfo, QByteArray, QRect)
 from PySide6.QtGui import (QDesktopServices, QTextCharFormat, QColor, QPainter, QPen, QPainterPath,
                            QFont, QLinearGradient, QBrush, QIcon, QAction, QPixmap, QKeySequence,
                            QShortcut, QGuiApplication, QPalette, QImage)
@@ -46,7 +47,10 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QFrame, QLabe
                                QListWidget, QListWidgetItem, QLineEdit, QDateEdit, QCheckBox,
                                QPlainTextEdit, QScrollArea, QMenu, QFileDialog, QInputDialog,
                                QMessageBox, QFileIconProvider, QSizePolicy, QToolTip, QTabBar, QKeySequenceEdit, QDialog,
-                               QDialogButtonBox, QStackedLayout)
+                               QDialogButtonBox, QStackedLayout, QTableWidget, QTableWidgetItem, QHeaderView,
+                               QComboBox, QLayout)
+
+import meals
 
 APP_NAME = "SiDD"
 APP_VERSION = "1.9.0"
@@ -348,6 +352,18 @@ def stylesheet(t):
         padding:6px 8px; }}
     QPlainTextEdit#bugtext:focus {{ border-color:{t['accent']}; }}
     QKeySequenceEdit QLineEdit {{ padding:5px 8px; }}
+    QTableWidget {{ background:{t['surface2']}; border:none; border-radius:10px; gridline-color:{t['line']};
+        selection-background-color:{t['chip']}; selection-color:{t['ink']}; }}
+    QTableWidget QLineEdit {{ padding:2px 4px; border-radius:4px; }}
+    QHeaderView::section {{ background:transparent; color:{t['muted']}; border:none; padding:4px 6px;
+        font-weight:600; }}
+    QComboBox {{ background:transparent; border:none; padding:2px 6px; }}
+    QFrame#mealcard {{ background:{t['surface2']}; border-radius:16px; }}
+    #mealicon {{ background:{t['surface']}; border-radius:19px; font-size:20px; }}
+    #dish {{ font-family:{FONT_DISPLAY}; font-size:15px; font-weight:600; }}
+    QLabel#chip, QLabel#chipprep {{ background:{t['surface']}; border-radius:10px; padding:3px 9px; font-size:12px; }}
+    QLabel#chipprep {{ border:1px dashed {t['muted']}; }}
+    QComboBox QAbstractItemView {{ background:{t['popup']}; }}
     QToolTip {{ background:{t['popup']}; color:{t['ink']}; border:1px solid {t['line']}; padding:4px 6px; }}
     """
 
@@ -373,7 +389,7 @@ def it_short(dstr):
 # ---------------------------------------------------------------- dati
 class Store:
     DEFAULTS = {"ical_urls": [], "tasks": [], "notes": [], "apps": [],
-                "on_bottom": False, "side": "right", "theme": "dark", "hidden": [],
+                "on_bottom": False, "side": "right", "theme": "dark", "hidden": ["meals"],
                 "presets": {}, "music": "", "ai": "", "collapsed": [], "lang": "it", "markets": ["spx"],
                 "custom_markets": [], "weather_loc": None, "hotkey": "Ctrl+Alt+D", "market_labels": "name"}
     # impostazioni (ripristinabili); il resto sono i tuoi contenuti: note, task, app, calendari,
@@ -406,6 +422,8 @@ class Store:
                     loaded = prev
             if isinstance(loaded, dict):
                 self.data.update(loaded)
+                if "meals" not in loaded and "meals" not in self.data["hidden"]:
+                    self.data["hidden"] = list(self.data["hidden"]) + ["meals"]  # pannello nuovo: parte nascosto
             elif loaded == "corrupt":  # file rovinato e niente copia: lo metto da parte e riparto pulito
                 self.locked = not self._set_aside()
             else:
@@ -1274,7 +1292,8 @@ def small_button(text, tip, fn, name=None):
         b.setObjectName(name)
     b.setToolTip(tip)
     b.setCursor(Qt.PointingHandCursor)
-    b.clicked.connect(fn)
+    if fn is not None:
+        b.clicked.connect(fn)
     return b
 
 
@@ -2758,6 +2777,530 @@ class TasksPanel(Panel):
             open_url(gcal_template(t["text"], t["due"] or None))
 
 
+# ---------------------------------------------------------------- pasti (piano settimanale e spesa)
+SLOT_NAMES = {"colazione": "Colazione", "pranzo": "Pranzo", "spuntino": "Spuntino", "cena": "Cena"}
+AISLE_NAMES = {"verdura": "Verdura", "frutta": "Frutta", "carne_pesce": "Carne e pesce", "frigo": "Frigo",
+               "dispensa": "Dispensa", "surgelati": "Surgelati", "altro": "Altro"}
+
+
+def day_name(i, short=True):
+    """Nome del giorno, 0 = lunedì."""
+    return IT.dayName(i + 1, QLocale.ShortFormat if short else QLocale.LongFormat)
+
+
+def parse_num(text):
+    try:
+        return max(0.0, float(str(text).replace(",", ".").strip() or 0))
+    except ValueError:
+        return 0.0
+
+
+def num_text(v):
+    return f"{v:g}".replace(".", ",") if v else ""
+
+
+class FlowLayout(QLayout):
+    """Dispone i widget in riga e va a capo quando non c'è più spazio (come le parole di un testo)."""
+
+    def __init__(self, spacing=6):
+        super().__init__()
+        self._items = []
+        self._sp = spacing
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, i):
+        return self._items[i] if 0 <= i < len(self._items) else None
+
+    def takeAt(self, i):
+        return self._items.pop(i) if 0 <= i < len(self._items) else None
+
+    def expandingDirections(self):
+        return Qt.Orientations(0)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, w):
+        return self._place(QRect(0, 0, w, 0), move=False)
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self._place(rect, move=True)
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def minimumSize(self):
+        s = QSize()
+        for it in self._items:
+            s = s.expandedTo(it.minimumSize())
+        return s
+
+    def _place(self, rect, move):
+        x, y, line_h = rect.x(), rect.y(), 0
+        for it in self._items:
+            hint = it.sizeHint()
+            if x + hint.width() > rect.right() + 1 and line_h > 0:  # a capo
+                x, y = rect.x(), y + line_h + self._sp
+                line_h = 0
+            if move:
+                it.setGeometry(QRect(QPoint(x, y), hint))
+            x += hint.width() + self._sp
+            line_h = max(line_h, hint.height())
+        return y + line_h - rect.y()
+
+
+class MealCard(QFrame):
+    """Un pasto del piano: icona, momento, piatto e gli ingredienti come pastiglie con la loro icona."""
+
+    def __init__(self, meal, people, on_edit, on_menu):
+        super().__init__()
+        self.setObjectName("mealcard")
+        self.mid, self.on_edit, self.on_menu = meal["id"], on_edit, on_menu
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 10, 12, 12)
+        lay.setSpacing(8)
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        icon = label(meals.dish_icon(meal), "mealicon")
+        icon.setAlignment(Qt.AlignCenter)
+        icon.setFixedSize(38, 38)
+        head.addWidget(icon, 0, Qt.AlignTop)
+        titles = QVBoxLayout()
+        titles.setSpacing(0)
+        slot = label(f"{meals.SLOT_ICONS[meal['slot']]}  {_(SLOT_NAMES[meal['slot']]).upper()}", "status")
+        slot.setStyleSheet("font-weight:600; letter-spacing:0.5px;")
+        titles.addWidget(slot)
+        dish = label(meal["dish"] or "—", "dish", wrap=True)
+        titles.addWidget(dish)
+        head.addLayout(titles, 1)
+        lay.addLayout(head)
+        if meal["free"]:
+            dish.setText(meal["dish"] or _("Pasto libero"))
+            if not meal["dish"] or meal["dish"] == _("Pasto libero"):
+                dish.setText(_("Pasto libero"))
+            lay.addWidget(label(_("Non entra nella spesa") if meal["dish"] and meal["dish"] != _("Pasto libero")
+                                else _("Pasto libero (non entra nella spesa)"), "status", wrap=True))
+        elif meal["ingredients"]:
+            flow = FlowLayout(5)
+            for ing in meal["ingredients"]:
+                portions = "/".join(num_text(ing["qty"].get(p["id"], 0)) or "0" for p in people)
+                chip = QLabel(f"{meals.food_icon(ing['name'], ing['aisle'])} {html.escape(ing['name'])} "
+                              f"<span style='color:{T['muted']}'>{portions} {ing['unit']}</span>")
+                chip.setTextFormat(Qt.RichText)
+                chip.setObjectName("chipprep" if ing.get("batch") else "chip")
+                if ing.get("batch"):
+                    chip.setToolTip(_("Viene dalle preparazioni del weekend: non va in spesa"))
+                flow.addWidget(chip)
+            lay.addLayout(flow)
+
+    def mouseDoubleClickEvent(self, e):
+        self.on_edit(self.mid)
+
+    def contextMenuEvent(self, e):
+        self.on_menu(self.mid, e.globalPos())
+
+
+class MealDialog(QDialog):
+    """Modifica di un pasto (piatto, giorni, ingredienti con le porzioni di ognuno) oppure, con
+    batch=True, delle preparazioni del weekend (solo ingredienti con una quantità totale)."""
+
+    def __init__(self, parent, people, meal=None, batch=None):
+        super().__init__(parent)
+        self.people, self.batch_mode = people, batch is not None
+        self.setWindowTitle(_("Preparazioni del weekend") if self.batch_mode else _("Pasto"))
+        self.setMinimumWidth(560)
+        lay = QVBoxLayout(self)
+        lay.setSpacing(8)
+        meal = meal or {"days": [0], "slot": "pranzo", "dish": "", "free": False, "ingredients": []}
+        self.meal = meal
+        if self.batch_mode:
+            lay.addWidget(label(_("Quello che cucini in anticipo (legumi, ragù…): va in spesa una volta sola. "
+                                  "Nei pasti segna «prep.» sugli ingredienti che ne vengono."), "status", wrap=True))
+        else:
+            self.dish = QLineEdit(meal["dish"])
+            self.dish.setPlaceholderText(_("Piatto (es. Riso con verdure al forno)"))
+            lay.addWidget(self.dish)
+            row = QHBoxLayout()
+            row.setSpacing(4)
+            self.slot_btns = {}
+            for k, name in SLOT_NAMES.items():
+                b = small_button(_(name), _(name), None, "seg")
+                b.setCheckable(True)
+                b.setAutoExclusive(True)
+                b.setChecked(k == meal["slot"])
+                self.slot_btns[k] = b
+                row.addWidget(b)
+            row.addStretch(1)
+            lay.addLayout(row)
+            row = QHBoxLayout()
+            row.setSpacing(4)
+            self.day_cbs = []
+            for i in range(7):
+                cb = QCheckBox(day_name(i))
+                cb.setChecked(i in meal["days"])
+                self.day_cbs.append(cb)
+                row.addWidget(cb)
+            row.addStretch(1)
+            lay.addLayout(row)
+            self.free = QCheckBox(_("Pasto libero (non entra nella spesa)"))
+            self.free.setChecked(meal["free"])
+            lay.addWidget(self.free)
+        cols = [_("Ingrediente")] + ([_("Quantità")] if self.batch_mode else [p["name"] for p in people])
+        cols += [_("Unità"), _("Reparto")] + ([] if self.batch_mode else [_("prep.")])
+        self.table = QTableWidget(0, len(cols))
+        self.table.setHorizontalHeaderLabels(cols)
+        self.table.verticalHeader().hide()
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        for c in range(1, len(cols)):
+            self.table.horizontalHeader().setSectionResizeMode(c, QHeaderView.ResizeToContents)
+        self.table.setMinimumHeight(220)
+        if not self.batch_mode:
+            self.table.horizontalHeaderItem(len(cols) - 1).setToolTip(
+                _("Viene dalle preparazioni del weekend: non va in spesa"))
+        for ing in (batch if self.batch_mode else meal["ingredients"]):
+            self.add_row(ing)
+        lay.addWidget(self.table, 1)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addWidget(small_button(_("+ Ingrediente"), _("Aggiungi una riga"), lambda: self.add_row()))
+        row.addWidget(small_button(_("Rimuovi riga"), _("Togli l'ingrediente selezionato"), self.remove_row))
+        row.addStretch(1)
+        lay.addLayout(row)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText(_("Salva"))
+        bb.button(QDialogButtonBox.Ok).setObjectName("primary")
+        bb.button(QDialogButtonBox.Cancel).setText(_("Annulla"))
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def add_row(self, ing=None):
+        ing = ing or {"name": "", "qty": 0 if self.batch_mode else {}, "unit": "g", "aisle": "dispensa"}
+        r = self.table.rowCount()
+        self.table.insertRow(r)
+        self.table.setItem(r, 0, QTableWidgetItem(ing["name"]))
+        c = 1
+        if self.batch_mode:
+            self.table.setItem(r, c, QTableWidgetItem(num_text(ing["qty"])))
+            c += 1
+        else:
+            for p in self.people:
+                self.table.setItem(r, c, QTableWidgetItem(num_text(ing["qty"].get(p["id"], 0))))
+                c += 1
+        unit = QComboBox()
+        unit.addItems(meals.UNITS)
+        unit.setCurrentText(ing["unit"])
+        self.table.setCellWidget(r, c, unit)
+        aisle = QComboBox()
+        for k in meals.AISLES:
+            aisle.addItem(_(AISLE_NAMES[k]), k)
+        aisle.setCurrentIndex(meals.AISLES.index(ing["aisle"]))
+        self.table.setCellWidget(r, c + 1, aisle)
+        if not self.batch_mode:
+            it = QTableWidgetItem()
+            it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if ing.get("batch") else Qt.Unchecked)
+            self.table.setItem(r, c + 2, it)
+        if ing is not None and not ing["name"]:
+            self.table.setCurrentCell(r, 0)
+            self.table.editItem(self.table.item(r, 0))
+
+    def remove_row(self):
+        r = self.table.currentRow()
+        if r >= 0:
+            self.table.removeRow(r)
+
+    def ingredients(self):
+        out = []
+        for r in range(self.table.rowCount()):
+            name = (self.table.item(r, 0).text() if self.table.item(r, 0) else "").strip()
+            if not name:
+                continue
+            c = 1
+            if self.batch_mode:
+                qty = parse_num(self.table.item(r, 1).text() if self.table.item(r, 1) else "")
+                c = 2
+            else:
+                qty = {}
+                for p in self.people:
+                    v = parse_num(self.table.item(r, c).text() if self.table.item(r, c) else "")
+                    if v:
+                        qty[p["id"]] = v
+                    c += 1
+            ing = {"name": name, "qty": qty, "unit": self.table.cellWidget(r, c).currentText(),
+                   "aisle": self.table.cellWidget(r, c + 1).currentData()}
+            if not self.batch_mode and self.table.item(r, c + 2).checkState() == Qt.Checked:
+                ing["batch"] = True
+            out.append(ing)
+        return out
+
+    def result_meal(self):
+        days = [i for i, cb in enumerate(self.day_cbs) if cb.isChecked()]
+        slot = next((k for k, b in self.slot_btns.items() if b.isChecked()), "pranzo")
+        return {**self.meal, "id": self.meal.get("id") or uuid.uuid4().hex[:10], "days": days, "slot": slot,
+                "dish": self.dish.text().strip(), "free": self.free.isChecked(), "ingredients": self.ingredients()}
+
+    def accept(self):
+        if not self.batch_mode and not any(cb.isChecked() for cb in self.day_cbs):
+            QMessageBox.information(self, APP_NAME, _("Scegli almeno un giorno."))
+            return
+        super().accept()
+
+
+class MealsPanel(Panel):
+    """Piano alimentare della settimana e lista della spesa calcolata dal piano."""
+    to_note = Signal(str)
+
+    def __init__(self, store, theme):
+        super().__init__(_("Pasti"))
+        self.store, self.t = store, theme
+        store.data["meals"] = meals.normalize(store.data.get("meals"))
+        self.day = dt.date.today().weekday()
+        self.tabs = QTabBar()
+        self.tabs.setObjectName("tabs")
+        self.tabs.setDocumentMode(True)
+        self.tabs.setExpanding(False)
+        self.tabs.setDrawBase(False)
+        self.tabs.setCursor(Qt.PointingHandCursor)
+        self.tabs.addTab(_("Piano"))
+        self.tabs.addTab(_("Spesa"))
+        self.lay.addWidget(self.tabs)
+        # piano: un giorno alla volta
+        self.plan_page = QWidget()
+        pp = QVBoxLayout(self.plan_page)
+        pp.setContentsMargins(0, 0, 0, 0)
+        pp.setSpacing(self.lay.spacing())
+        row = QHBoxLayout()
+        row.setSpacing(4)
+        self.day_btns = []
+        for i in range(7):
+            b = small_button(day_name(i), day_name(i, short=False).capitalize(), lambda _c=False, d=i: self.set_day(d), "seg")
+            b.setCheckable(True)
+            b.setAutoExclusive(True)
+            b.setStyleSheet("padding:5px 4px;")
+            b.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            self.day_btns.append(b)
+            row.addWidget(b, 1)
+        pp.addLayout(row)
+        self.plan = QWidget()  # un riquadro per pasto
+        self.plan_lay = QVBoxLayout(self.plan)
+        self.plan_lay.setContentsMargins(0, 2, 0, 0)
+        self.plan_lay.setSpacing(8)
+        self.plan.setContextMenuPolicy(Qt.CustomContextMenu)  # tasto destro sul vuoto: nuovo pasto
+        self.plan.customContextMenuRequested.connect(lambda pos: self.plan_menu(None, self.plan.mapToGlobal(pos)))
+        pp.addWidget(self.plan)
+        self.lay.addWidget(self.plan_page)
+        # spesa: per reparto, con la spunta «già in casa»
+        self.shop = QWidget()
+        self.shop_lay = QVBoxLayout(self.shop)
+        self.shop_lay.setContentsMargins(4, 0, 0, 0)
+        self.shop_lay.setSpacing(3)
+        self.lay.addWidget(self.shop)
+        self.add_btn = small_button("+", _("Aggiungi un pasto a questo giorno"), lambda: self.edit_meal(None), "primary")
+        self.copy_btn = small_button(_("Copia"), _("Copia la lista negli appunti"), self.copy_list)
+        self.note_btn = small_button(_("In una nota"), _("Scrivi la lista in una nota «Spesa»"), self.list_to_note)
+        for b in (self.add_btn, self.copy_btn, self.note_btn):
+            self.head.addWidget(b)
+        self.render()
+        self.tabs.currentChanged.connect(self.show_tab)
+        self.tabs.setCurrentIndex(1 if store.data.get("meals_tab") == "shop" else 0)
+        self.show_tab(self.tabs.currentIndex())
+
+    @property
+    def m(self):
+        return self.store.data["meals"]
+
+    def show_tab(self, i):
+        shop = i == 1
+        self.plan_page.setVisible(not shop)
+        self.shop.setVisible(shop)
+        if not self.collapsed:
+            self.add_btn.setVisible(not shop)
+            self.copy_btn.setVisible(shop)
+            self.note_btn.setVisible(shop)
+        self.update_status()
+        tab = "shop" if shop else "plan"
+        if self.store.data.get("meals_tab", "plan") != tab:
+            self.store.data["meals_tab"] = tab
+            self.store.save()
+
+    def set_collapsed(self, on, save=True):
+        super().set_collapsed(on, save)
+        if not on:  # i pulsanti dipendono dalla scheda aperta
+            self.show_tab(self.tabs.currentIndex())
+
+    def set_day(self, d):
+        self.day = d
+        self.render_plan()
+        self.update_status()
+
+    def commit(self):
+        self.store.data["meals"] = meals.normalize(self.m)
+        self.store.save()
+        self.render()
+
+    def render(self):
+        self.render_plan()
+        self.render_shop()
+        self.update_status()
+
+    def update_status(self):
+        if self.tabs.currentIndex() == 1:
+            n = sum(1 for it in self.items if not it["home"])
+            self.set_status(_("{n} da comprare", n=n) if n else "")
+        else:
+            today = dt.date.today().weekday()
+            self.set_status(_("Oggi") if self.day == today else day_name(self.day, short=False).capitalize())
+
+    def meal_tip(self, meal):
+        """Porzioni per persona, preparazioni usate e giorni in cui vale."""
+        ings = meal["ingredients"]
+        names = " / ".join(p["name"] for p in self.m["people"])
+        tip = [meal["dish"], _("Porzioni: {names}", names=names) if len(self.m["people"]) > 1 and ings else ""]
+        for p in self.m["people"]:
+            parts = [f"{i['name']} {num_text(i['qty'].get(p['id'], 0)) or 0} {i['unit']}"
+                     for i in ings if i["qty"].get(p["id"])]
+            if parts:
+                tip.append(f"{p['name']}: " + ", ".join(parts))
+        if any(i.get("batch") for i in ings):
+            tip.append(_("Dalle preparazioni del weekend: {items}",
+                         items=", ".join(i["name"] for i in ings if i.get("batch"))))
+        if len(meal["days"]) > 1:
+            tip.append(_("Vale per: {days}", days=", ".join(day_name(d) for d in meal["days"])))
+        tip.append(_("Doppio clic per modificare"))
+        return "\n".join(t for t in tip if t)
+
+    def render_plan(self):
+        for i, b in enumerate(self.day_btns):
+            b.setChecked(i == self.day)
+        while self.plan_lay.count():
+            w = self.plan_lay.takeAt(0).widget()
+            if w is not None:
+                w.hide()  # sparisce subito, non quando Qt la cancella
+                w.deleteLater()
+        if not self.m["plan"]:
+            self.plan_lay.addWidget(label(_("Nessun piano. Premi + per aggiungere un pasto."), "msg", wrap=True))
+        day_meals = meals.meals_for_day(self.m, self.day)
+        for meal in day_meals:
+            card = MealCard(meal, self.m["people"], self.edit_meal, self.plan_menu)
+            card.setToolTip(self.meal_tip(meal))
+            self.plan_lay.addWidget(card)
+        if self.m["plan"] and not day_meals:
+            self.plan_lay.addWidget(label(_("Niente in programma per questo giorno."), "msg", wrap=True))
+
+    def render_shop(self):
+        """Una casella per voce, sotto il nome del reparto; spuntata = già in casa."""
+        self.items = meals.shopping(self.m)
+        while self.shop_lay.count():
+            w = self.shop_lay.takeAt(0).widget()
+            if w is not None:
+                w.hide()
+                w.deleteLater()
+        if not self.items:
+            self.shop_lay.addWidget(label(_("La spesa si calcola dal piano: aggiungi qualche pasto."), "msg", wrap=True))
+        aisle = None
+        for x in self.items:
+            if x["aisle"] != aisle:
+                aisle = x["aisle"]
+                h = label(f"{meals.AISLE_ICONS[aisle]}  {_(AISLE_NAMES[aisle]).upper()}", "status")
+                h.setStyleSheet("font-weight:600; letter-spacing:0.5px; padding-top:8px;")
+                self.shop_lay.addWidget(h)
+            cb = QCheckBox(f"{meals.food_icon(x['name'], x['aisle'])}  {meals.item_text(x, _('conf. da'))}")
+            cb.setChecked(x["home"])
+            cb.setToolTip(_("Spunta quello che hai già in casa: esce dalla lista"))
+            if x["home"]:
+                cb.setStyleSheet(f"color:{self.t['muted']}; text-decoration:line-through;")
+            cb.toggled.connect(lambda on, k=x["key"]: self.home_toggled(k, on))
+            self.shop_lay.addWidget(cb)
+
+    def home_toggled(self, k, on):
+        home = set(self.m["home"])
+        home.add(k) if on else home.discard(k)
+        self.m["home"] = sorted(home)
+        QTimer.singleShot(0, self.commit)
+
+    def shopping_text(self):
+        return meals.shopping_text(self.items, {k: _(v) for k, v in AISLE_NAMES.items()}, _("conf. da"))
+
+    def copy_list(self):
+        text = self.shopping_text()
+        if text:
+            QGuiApplication.clipboard().setText(text)
+            self.set_status(_("Copiata negli appunti"))
+            QTimer.singleShot(2500, self.update_status)
+
+    def list_to_note(self):
+        text = self.shopping_text()
+        if text:
+            self.to_note.emit(text)
+
+    def _meal(self, mid):
+        return next((x for x in self.m["plan"] if x["id"] == mid), None)
+
+    def edit_meal(self, mid):
+        meal = self._meal(mid) if mid else None
+        if mid and not meal:
+            return
+        new = None if meal else {"days": [self.day], "slot": "pranzo", "dish": "", "free": False, "ingredients": []}
+        dlg = MealDialog(self, self.m["people"], meal or new)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        res = dlg.result_meal()
+        if meal:
+            self.m["plan"][self.m["plan"].index(meal)] = res
+        else:
+            self.m["plan"].append(res)
+        self.commit()
+
+    def edit_batch(self):
+        dlg = MealDialog(self, self.m["people"], batch=self.m["batch"])
+        if dlg.exec() == QDialog.Accepted:
+            self.m["batch"] = dlg.ingredients()
+            self.commit()
+
+    def plan_menu(self, mid, gpos):
+        meal = self._meal(mid) if mid else None
+        m = QMenu(self)
+        edit = m.addAction(_("Modifica…")) if meal else None
+        add = m.addAction(_("Nuovo pasto…"))
+        only = m.addAction(_("Togli solo da questo giorno")) if meal and len(meal["days"]) > 1 else None
+        rm = None
+        if meal:
+            m.addSeparator()
+            rm = m.addAction(_("Elimina"))
+        act = m.exec(gpos)
+        if act is None:
+            return
+        if act == edit:
+            self.edit_meal(meal["id"])
+        elif act == add:
+            self.edit_meal(None)
+        elif act == only:
+            meal["days"] = [d for d in meal["days"] if d != self.day]
+            self.commit()
+        elif act == rm:
+            if QMessageBox.question(self, APP_NAME, _("Eliminare «{dish}»?", dish=meal["dish"] or "—")) == QMessageBox.Yes:
+                self.m["plan"].remove(meal)
+                self.commit()
+
+    def set_people(self, names):
+        """Nuove persone (in ordine): chi resta nella stessa posizione tiene le sue porzioni."""
+        old = self.m["people"]
+        people = []
+        for i, n in enumerate(names):
+            pid = old[i]["id"] if i < len(old) else uuid.uuid4().hex[:6]
+            people.append({"id": pid, "name": n})
+        self.m["people"] = people or meals.empty()["people"]
+        self.commit()
+
+
 # ---------------------------------------------------------------- note
 class Note(Squircle):
     def __init__(self, data, on_change, on_delete):
@@ -2884,17 +3427,33 @@ def set_autostart(on):
 
 
 # ---------------------------------------------------------------- impostazioni (modalità configurazione)
-PANELS = [("notes", "Note"), ("calendar", "Calendario"), ("tasks", "Task"), ("weather", "Meteo"), ("market", "Mercati"),
-          ("apps", "App")]
+PANELS = [("notes", "Note"), ("calendar", "Calendario"), ("tasks", "Task"), ("meals", "Pasti"), ("weather", "Meteo"),
+          ("market", "Mercati"), ("apps", "App")]
 
 
 class SettingsPanel(Panel):
+    """Impostazioni a schede: «Generale» e poi una scheda per pannello, nell'ordine della dashboard."""
+    last_tab = 0  # resta aperta la stessa scheda quando la finestra si ricostruisce (tema, lingua…)
+
     def __init__(self, main):
         super().__init__(_("Impostazioni"))
         self.main = main
         store = main.store
         self.head.addWidget(small_button(_("Fine"), _("Esci dalla modalità configurazione"),
                                          lambda: main.set_config_mode(False), "primary"))
+        self.tabs = QTabBar()
+        self.tabs.setObjectName("tabs")
+        self.tabs.setDocumentMode(True)
+        self.tabs.setExpanding(False)
+        self.tabs.setDrawBase(False)
+        self.tabs.setUsesScrollButtons(True)
+        self.tabs.setElideMode(Qt.ElideNone)
+        self.tabs.setCursor(Qt.PointingHandCursor)
+        self.tabs.setStyleSheet("QTabBar#tabs::tab { padding:6px 8px; min-width:0; }")
+        self.root = self.lay
+        self.root.addWidget(self.tabs)
+        self.pages, self.panel_cbs = [], {}
+        self.general = self.page(_("Generale"))
         self.bottom = QCheckBox(_("Resta sul desktop, sotto le altre finestre"))
         self.bottom.setChecked(bool(store.data.get("on_bottom")))
         self.bottom.toggled.connect(main.set_on_bottom)
@@ -2907,17 +3466,6 @@ class SettingsPanel(Panel):
                                         main.set_side)
         self.theme_btns = self.segmented(_("Aspetto"), [("dark", _("Scuro")), ("light", _("Chiaro")), ("glass", _("Vetro"))], main.set_theme)
         self.lang_btns = self.segmented(_("Lingua"), LANGUAGES, main.set_language, stacked=True)
-
-        self.section(_("Pannelli visibili"))
-        hidden = set(store.data.get("hidden", []))
-        grid = QGridLayout()
-        grid.setSpacing(4)
-        for i, (key, name) in enumerate(PANELS):
-            cb = QCheckBox(_(name).replace("&", "&&"))
-            cb.setChecked(key not in hidden)
-            cb.toggled.connect(lambda on, k=key: main.set_panel_visible(k, on))
-            grid.addWidget(cb, i // 2, i % 2)
-        self.lay.addLayout(grid)
 
         self.section(_("Scorciatoia da tastiera"))
         row = QHBoxLayout()
@@ -2933,8 +3481,12 @@ class SettingsPanel(Panel):
                                    lambda: (self.keyedit.clear(), main.set_hotkey(""))))
         self.lay.addLayout(row)
 
-        # da qui in poi una sezione per pannello, nello stesso ordine della dashboard
-        self.section(_("Calendario"))
+        # da qui in poi una scheda per pannello, nello stesso ordine della dashboard
+        self.page(_("Note"), "notes")
+        self.lay.addWidget(label(_("Le note si scrivono direttamente sulla bacheca: «+ Nota» per aggiungerne una, "
+                                   "i pallini per cambiare colore."), "status", wrap=True))
+
+        self.page(_("Calendario"), "calendar")
         row = QHBoxLayout()
         row.setSpacing(6)
         row.addWidget(small_button(_("Collega Google Calendar"), _("Imposta i calendari Google"),
@@ -2942,7 +3494,31 @@ class SettingsPanel(Panel):
         row.addStretch(1)
         self.lay.addLayout(row)
 
-        self.section(_("Meteo"))
+        self.page(_("Task"), "tasks")
+        self.lay.addWidget(label(_("La scheda «Questa settimana» mostra gli eventi del calendario da lunedì a "
+                                   "domenica."), "status", wrap=True))
+
+        self.page(_("Pasti"), "meals")
+        self.section(_("Persone"))
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self.people_label = label("", wrap=True)
+        row.addWidget(self.people_label, 1)
+        row.addWidget(small_button(_("Cambia…"), _("Chi mangia: ognuno ha le sue porzioni"), self.edit_people))
+        self.lay.addLayout(row)
+        self.section(_("Piano"))
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addWidget(small_button(_("Preparazioni del weekend…"),
+                                   _("Legumi, ragù e altro che cucini in anticipo: vanno in spesa una volta sola"),
+                                   lambda: main.meals.edit_batch()))
+        row.addWidget(small_button(_("Svuota piano"), _("Toglie tutti i pasti"), self.clear_meals))
+        row.addStretch(1)
+        self.lay.addLayout(row)
+        self.lay.addWidget(label(_("Doppio clic su un pasto per cambiarlo, tasto destro per le altre azioni. "
+                                   "La spesa si ricalcola da sola."), "status", wrap=True))
+
+        self.page(_("Meteo"), "weather")
         row = QHBoxLayout()
         row.setSpacing(6)
         loc = store.data.get("weather_loc")
@@ -2952,7 +3528,8 @@ class SettingsPanel(Panel):
         row.addWidget(small_button(_("Cambia località…"), _("Cerca la tua città"), main.choose_location))
         self.lay.addLayout(row)
 
-        self.section(_("Mercati"))
+        self.page(_("Mercati"), "market")
+        self.section(_("Titoli"))
         chosen = set(store.data.get("markets", DEFAULT_MARKETS))
         grid = QGridLayout()
         grid.setSpacing(4)
@@ -2982,8 +3559,12 @@ class SettingsPanel(Panel):
         self.mlabel_btns = self.segmented(_("Nomi nelle schede"), [("name", _("Nome")), ("symbol", _("Sigla"))],
                                           main.set_market_labels)
 
+        self.page(_("App"), "apps")
+        self.lay.addWidget(label(_("Con le impostazioni aperte le app sono in modalità configurazione: aggiungi "
+                                   "programmi e link, tocca un'app per spostarla, rinominarla o toglierla."),
+                                 "status", wrap=True))
         self.section(_("App predefinite"))
-        presets = {**PRESET_DEFAULTS, **store.data.get("presets", {})}
+        presets ={**PRESET_DEFAULTS, **store.data.get("presets", {})}
         grid = QGridLayout()
         grid.setSpacing(4)
         items = [(k, PRESETS[k]["name"]) for k in PRESETS]
@@ -3001,6 +3582,7 @@ class SettingsPanel(Panel):
                                       [("", _("Nessuno"))] + [(k, v["name"]) for k, v in AI_APPS.items()],
                                       main.set_ai, stacked=True)
 
+        self.lay = self.general  # il resto sta in «Generale»
         self.section(_("Altro"))
         row = QHBoxLayout()
         row.setSpacing(6)
@@ -3029,7 +3611,47 @@ class SettingsPanel(Panel):
         self.lay.addWidget(quit_, 0, Qt.AlignLeft)
         ver = label(f"{APP_NAME} {APP_VERSION}", "status")
         self.lay.addWidget(ver)
+        for p in self.pages:
+            p.layout().addStretch(1)
+        self.tabs.currentChanged.connect(self.show_page)
+        self.tabs.setCurrentIndex(min(SettingsPanel.last_tab, len(self.pages) - 1))
+        self.show_page(self.tabs.currentIndex())
         self.sync()
+
+    def page(self, title, key=None):
+        """Nuova scheda; con key, in cima c'è l'interruttore che mostra o nasconde quel pannello."""
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 4, 0, 0)
+        lay.setSpacing(self.root.spacing())
+        self.root.addWidget(w)
+        self.pages.append(w)
+        self.tabs.addTab(title.replace("&", "&&"))
+        self.lay = lay
+        if key:
+            cb = QCheckBox(_("Mostra il pannello «{name}»", name=title))
+            cb.toggled.connect(lambda on, k=key: self.main.set_panel_visible(k, on))
+            self.panel_cbs[key] = cb
+            lay.addWidget(cb)
+        return lay
+
+    def show_page(self, i):
+        SettingsPanel.last_tab = i
+        for j, p in enumerate(self.pages):
+            p.setVisible(j == i)
+
+    def edit_people(self):
+        m = self.main.store.data["meals"]
+        names, ok = QInputDialog.getText(self, _("Persone"), _("Chi mangia (separati da virgola):"),
+                                         text=", ".join(p["name"] for p in m["people"]))
+        if ok:
+            self.main.meals.set_people([n.strip() for n in names.split(",") if n.strip()])
+            self.sync()
+
+    def clear_meals(self):
+        if QMessageBox.question(self, APP_NAME, _("Togliere tutti i pasti dal piano?")) == QMessageBox.Yes:
+            self.main.store.data["meals"]["plan"] = []
+            self.main.meals.commit()
 
     def section(self, text):
         lb = label(text.upper(), "status")
@@ -3068,11 +3690,15 @@ class SettingsPanel(Panel):
             for k, b in group.items():
                 b.setChecked(k == value)
         presets = {**PRESET_DEFAULTS, **d.get("presets", {})}
-        for k, cb in self.preset_cbs.items():
-            if cb.isChecked() != bool(presets.get(k)):
+        hidden = set(d.get("hidden", []))
+        for cb, on in ([(cb, bool(presets.get(k))) for k, cb in self.preset_cbs.items()] +
+                       [(cb, k not in hidden) for k, cb in self.panel_cbs.items()]):
+            if cb.isChecked() != on:
                 cb.blockSignals(True)
-                cb.setChecked(bool(presets.get(k)))
+                cb.setChecked(on)
                 cb.blockSignals(False)
+        people = d.get("meals", {}).get("people") or meals.empty()["people"]
+        self.people_label.setText(", ".join(p["name"] for p in people))
 
 
 # ---------------------------------------------------------------- finestra
@@ -3219,6 +3845,8 @@ class Main(QMainWindow):
         self.market = MarketPanel(store, self.t)
         self.notes = NotesPanel(store)
         self.weather = WeatherPanel(store)
+        self.meals = MealsPanel(store, self.t)
+        self.meals.to_note.connect(self.shopping_note)
         self.tasksp.changed.connect(lambda: (self.calp.paint_days(), self.calp.render_agenda()))
         self.calp.loaded.connect(self.tasksp.set_days)
         self.settings = SettingsPanel(self)
@@ -3242,12 +3870,13 @@ class Main(QMainWindow):
         pair.addWidget(self.calp, 1)
         pair.addWidget(self.tasksp, 1)
         for key, w in (("notes", self.notes), ("calendar", self.calp), ("tasks", self.tasksp),
-                       ("weather", self.weather), ("market", self.market)):
+                       ("meals", self.meals), ("weather", self.weather), ("market", self.market)):
             w.enable_collapse(store, key)
             w.collapsedChanged.connect(self.align_pair)
         self.align_pair()
         col.addWidget(self.notes)
         col.addLayout(pair)
+        col.addWidget(self.meals)
         col.addWidget(self.weather)
         col.addWidget(self.market)
         col.addStretch(1)
@@ -3292,8 +3921,29 @@ class Main(QMainWindow):
     def apply_visibility(self):
         hidden = set(self.store.data.get("hidden", []))
         for key, w in (("notes", self.notes), ("calendar", self.calp), ("tasks", self.tasksp),
-                       ("weather", self.weather), ("market", self.market), ("apps", self.dock)):
+                       ("meals", self.meals), ("weather", self.weather), ("market", self.market),
+                       ("apps", self.dock)):
             w.setVisible(key not in hidden)
+        if hasattr(self, "settings"):
+            self.settings.sync()
+
+    def shopping_note(self, text):
+        """Scrive la spesa nella nota «Spesa» (la crea se non c'è) e la porta in cima."""
+        title = _("Spesa")
+        notes = self.store.data["notes"]
+        note = next((n for n in notes if n.get("text", "").split("\n", 1)[0].strip().casefold() == title.casefold()),
+                    None)
+        if note is None:
+            last = notes[0].get("color") if notes else None
+            note = {"id": uuid.uuid4().hex[:10], "color": random.choice([c for c in NOTE_COLORS if c != last])}
+        else:
+            notes.remove(note)
+        note["text"] = f"{title}\n{text}"
+        notes.insert(0, note)
+        self.store.save()
+        self.notes.render()
+        self.meals.set_status(_("Scritta nella nota «{title}»", title=title))
+        QTimer.singleShot(2500, self.meals.update_status)
 
     def set_panel_visible(self, key, on):
         hidden = set(self.store.data.get("hidden", []))

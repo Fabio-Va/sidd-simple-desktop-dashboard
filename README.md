@@ -18,7 +18,7 @@ notes, calendar, tasks, the weather, the markets and your favourite apps one gla
 - Every card can be **collapsed** with its chevron, or **hidden** from the settings; the state is remembered
 - Optional "stay on the desktop, below other windows" mode
 - Starts with Windows (optional), minimizes with the – button and closes with ✕
-- Settings open **over the column**; the app dock stays pinned at the bottom
+- Settings open **over the column**, with a **tab per panel** (General, Notes, Calendar, Tasks, Meals, Weather, Markets, Apps); each tab can show or hide its panel. The app dock stays pinned at the bottom
 - Errors (no connection, data not available) show as a small **red dot** next to the card title instead of filling the card; settings → "Export error log" saves the details
 - If another program changes `data.json` (for example a script editing the notes), SiDD reloads it instead of overwriting it
 - **Global keyboard shortcut** to show or hide the sidebar (default Ctrl+Alt+D, change it or turn it off in the settings)
@@ -46,6 +46,15 @@ notes, calendar, tasks, the weather, the markets and your favourite apps one gla
 - Tick to complete, "Clear" removes completed tasks
 - Right-click to edit, send to Google Calendar or delete
 - **This week** tab: the calendar events from Monday to Sunday; events with the same name are grouped ("Mon/Wed/Fri · 15:00", "5 times", "every day")
+
+### Meals
+- A **weekly meal plan**: breakfast, lunch, snack and dinner for each day, with **different portions for each person** who eats (you name them in the settings)
+- Pick a day with the chips; double-click a meal to change the dish, the days, the ingredients and each person's portion, right-click for more
+- A meal can repeat on several days (the daily snack is one meal), and a **free meal** shows in the plan but stays off the shopping list
+- **Shopping** tab: the list is **worked out from the plan** and updates by itself: every ingredient summed over people and days, grouped by aisle, rounded up to the pack size you set
+- **Weekend prep**: what you cook ahead (pulses, meat sauce, gnocchi…) goes on the list once, as raw ingredients; meals that use it mark those ingredients as "prep." so they are not counted twice
+- Tick what you **already have at home** to take it off the list; **Copy** it to the clipboard or write it into a "Shopping" **note**
+- Hidden until you switch it on (settings → Meals)
 
 ### Weather
 - Current conditions, feels-like temperature, wind, humidity and a **6-day forecast**
@@ -113,6 +122,9 @@ A preset has either a `path` (file, program or link) or a list of `choices`: eac
 | File | What it is |
 | --- | --- |
 | `sidd.py` | the whole app |
+| `meals.py` | meal plan format and the shopping list worked out from it (no Qt) |
+| `brands.py` | brand colours of well-known sites for the app tiles |
+| `tests/` | tests of the shopping list: `python -m unittest discover tests` |
 | `glass.py` | liquid glass panels (specular rim and sheen that follow the pointer) |
 | `i18n.py` | translations |
 | `build.bat` | builds `SiDD.exe` and the shortcuts |
