@@ -15,6 +15,8 @@ import uuid
 import random
 import shutil
 import bisect
+import hashlib
+import threading
 import html
 import platform
 import subprocess
@@ -41,7 +43,7 @@ from PySide6.QtCore import (Qt, QTimer, QDate, QUrl, QObject, Signal, QRunnable,
                             QStandardPaths, QLocale, QPointF, QRectF, QSize, QFileInfo, QByteArray, QRect)
 from PySide6.QtGui import (QDesktopServices, QTextCharFormat, QColor, QPainter, QPen, QPainterPath,
                            QFont, QLinearGradient, QBrush, QIcon, QAction, QPixmap, QKeySequence,
-                           QShortcut, QGuiApplication, QPalette, QImage)
+                           QShortcut, QGuiApplication, QPalette, QImage, QImageReader, QCursor)
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton,
                                QToolButton, QHBoxLayout, QVBoxLayout, QGridLayout, QCalendarWidget,
                                QListWidget, QListWidgetItem, QLineEdit, QDateEdit, QCheckBox,
@@ -51,6 +53,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QFrame, QLabe
                                QComboBox, QLayout)
 
 import meals
+import media
 
 APP_NAME = "SiDD"
 APP_VERSION = "1.9.0"
@@ -390,14 +393,14 @@ def it_short(dstr):
 # ---------------------------------------------------------------- dati
 class Store:
     DEFAULTS = {"ical_urls": [], "tasks": [], "notes": [], "apps": [],
-                "on_bottom": False, "side": "right", "theme": "dark", "hidden": ["meals"],
+                "on_bottom": False, "side": "right", "theme": "dark", "hidden": ["meals", "carousel"],
                 "presets": {}, "music": "", "ai": "", "collapsed": [], "lang": "it", "markets": ["spx"],
                 "custom_markets": [], "weather_loc": None, "hotkey": "Ctrl+Alt+D", "market_labels": "name",
-                "wide": False, "detached": False}
+                "wide": False, "detached": False, "screen": ""}
     # impostazioni (ripristinabili); il resto sono i tuoi contenuti: note, task, app, calendari,
     # località del meteo e titoli personalizzati
     SETTINGS = ("on_bottom", "side", "theme", "hidden", "presets", "music", "ai", "collapsed", "lang", "markets",
-                "hotkey", "market_labels", "wide", "detached")
+                "hotkey", "market_labels", "wide", "detached", "screen")
 
     def __init__(self):
         base = QStandardPaths.writableLocation(QStandardPaths.AppDataLocation)
@@ -424,8 +427,9 @@ class Store:
                     loaded = prev
             if isinstance(loaded, dict):
                 self.data.update(loaded)
-                if "meals" not in loaded and "meals" not in self.data["hidden"]:
-                    self.data["hidden"] = list(self.data["hidden"]) + ["meals"]  # pannello nuovo: parte nascosto
+                for k in ("meals", "carousel"):  # pannelli nuovi: partono nascosti
+                    if k not in loaded and k not in self.data["hidden"]:
+                        self.data["hidden"] = list(self.data["hidden"]) + [k]
             elif loaded == "corrupt":  # file rovinato e niente copia: lo metto da parte e riparto pulito
                 self.locked = not self._set_aside()
             else:
@@ -951,6 +955,15 @@ def set_global_hotkey(text):
     return bool(user32.RegisterHotKey(None, HOTKEY_ID, flags, vk))
 
 
+def screen_key(scr):
+    """Come ricordare uno schermo: il nome del monitor; con due monitor uguali anche la posizione."""
+    same = [s for s in QGuiApplication.screens() if s.name() == scr.name()]
+    if len(same) > 1:
+        g = scr.geometry()
+        return f"{scr.name()}@{g.x()},{g.y()}"
+    return scr.name()
+
+
 def toggle_window():
     if not _windows:
         return
@@ -963,7 +976,7 @@ def toggle_window():
             w.show()
         else:
             w.showNormal()
-            w.dock_to_screen()
+            w.dock_to_screen(follow=True)  # «dove c'è il mouse»: arriva sullo schermo che stai usando
         w.raise_()
         w.activateWindow()
 
@@ -3307,6 +3320,452 @@ class MealsPanel(Panel):
         self.commit()
 
 
+# ---------------------------------------------------------------- carosello (foto e video)
+def shell_thumbnail(path, size=640):
+    """Miniatura di Windows del file (la stessa di Esplora risorse: per i video un fotogramma) come QImage;
+    None se Windows non ne ha una. Si può chiamare da un thread in background."""
+    if SYSTEM != "Windows":
+        return None
+    import ctypes
+    from ctypes import wintypes
+    ctypes.windll.ole32.CoInitializeEx(None, 0x2)  # apartment-threaded; ripeterlo nello stesso thread non nuoce
+
+    class GUID(ctypes.Structure):
+        _fields_ = [("data", ctypes.c_ubyte * 16)]
+
+    class SIZE(ctypes.Structure):
+        _fields_ = [("cx", ctypes.c_long), ("cy", ctypes.c_long)]
+
+    iid = GUID()
+    iid.data[:] = uuid.UUID("bcc18b79-ba16-442f-80c4-8a59c30c463b").bytes_le  # IShellItemImageFactory
+    factory = ctypes.c_void_p()
+    create = ctypes.windll.shell32.SHCreateItemFromParsingName
+    create.argtypes = [wintypes.LPCWSTR, ctypes.c_void_p, ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p)]
+    create.restype = ctypes.c_long
+    if create(os.path.abspath(path), None, ctypes.byref(iid), ctypes.byref(factory)) != 0 or not factory:
+        return None
+    vtbl = ctypes.cast(factory, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+    release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vtbl[2])
+    get_image = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, SIZE, ctypes.c_int,
+                                   ctypes.POINTER(wintypes.HBITMAP))(vtbl[3])
+    hbm = wintypes.HBITMAP()
+    try:
+        # 0x8 = SIIGBF_THUMBNAILONLY: niente icona generica se la miniatura non c'è
+        hr = get_image(factory, SIZE(size, size), 0x8, ctypes.byref(hbm))
+    finally:
+        release(factory)
+    if hr != 0 or not hbm:
+        return None
+    try:
+        img = QImage.fromHBITMAP(hbm.value)
+    finally:
+        ctypes.windll.gdi32.DeleteObject(hbm)
+    if img.isNull():
+        return None
+    # alcune miniature arrivano con l'alfa a zero: le tratto come opache
+    if img.hasAlphaChannel() and img.pixelColor(img.width() // 2, img.height() // 2).alpha() == 0:
+        img = img.convertToFormat(QImage.Format_RGB32)
+    return img
+
+
+WIKI_UA = {"User-Agent": f"{APP_NAME}/{APP_VERSION} (https://github.com/{PROJECT_REPO})"}
+_poster_lock = threading.Lock()
+
+
+def _wiki_pages(lang, params):
+    r = requests.get(f"https://{lang}.wikipedia.org/w/api.php",
+                     params={"action": "query", "format": "json", "formatversion": 2, **params},
+                     headers=WIKI_UA, timeout=20)
+    r.raise_for_status()
+    pages = r.json().get("query", {}).get("pages", [])
+    return sorted(pages, key=lambda p: p.get("index", 0))
+
+
+def find_poster_url(name, year):
+    """Indirizzo della locandina ufficiale su Wikipedia (l'immagine principale della pagina inglese del film).
+    Prova il titolo intero e le sue parti; per i titoli solo italiani passa dalla pagina italiana a quella
+    inglese. Conta solo una pagina descritta come film di quell'anno."""
+    search = {"generator": "search", "gsrlimit": 5, "prop": "description|pageimages", "piprop": "original"}
+    for q in media.poster_queries(name, year):
+        for p in _wiki_pages("en", {**search, "gsrsearch": q}):
+            if media.is_film_page(p.get("description"), year) and p.get("original"):
+                return p["original"]["source"]
+    # titolo italiano: pagina italiana → collegamento alla pagina inglese
+    for q in media.poster_queries(name, year)[:1]:
+        for p in _wiki_pages("it", {"generator": "search", "gsrlimit": 3, "gsrsearch": q, "prop": "langlinks",
+                                    "lllang": "en"}):
+            for ll in p.get("langlinks", []):
+                for e in _wiki_pages("en", {"titles": ll["title"], "prop": "description|pageimages",
+                                            "piprop": "original", "redirects": 1}):
+                    if media.is_film_page(e.get("description"), year) and e.get("original"):
+                        return e["original"]["source"]
+    return None
+
+
+def poster_for(cache_dir, name, year):
+    """Locandina del film dalla cache (cartella dati/posters) o, la prima volta, da Wikipedia: ridotta a 900 px
+    di altezza e salvata in JPEG. Restituisce il percorso, o "" se non c'è. Ricorda anche i film non trovati."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    index_path = cache_dir / "index.json"
+    key = f"{name} ({year})" if year else name
+    with _poster_lock:
+        try:
+            index = json.loads(index_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            index = {}
+    if key in index:
+        f = index[key]
+        return str(cache_dir / f) if f and (cache_dir / f).exists() else ""
+    url = find_poster_url(name, year)
+    fname = ""
+    if url:
+        r = requests.get(url, headers=WIKI_UA, timeout=30)
+        r.raise_for_status()
+        img = QImage.fromData(r.content)
+        if not img.isNull():
+            if img.height() > 900:
+                img = img.scaledToHeight(900, Qt.SmoothTransformation)
+            fname = hashlib.sha1(key.encode("utf-8")).hexdigest()[:16] + ".jpg"
+            img.convertToFormat(QImage.Format_RGB32).save(str(cache_dir / fname), "JPG", 88)
+    with _poster_lock:
+        try:
+            index = json.loads(index_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            index = {}
+        index[key] = fname
+        index_path.write_text(json.dumps(index, ensure_ascii=False, indent=1), encoding="utf-8")
+    return str(cache_dir / fname) if fname else ""
+
+
+def read_image(path, max_side=1600):
+    """Foto ruotata secondo i dati EXIF e ridotta per lo schermo (in background)."""
+    reader = QImageReader(path)
+    reader.setAutoTransform(True)
+    s = reader.size()
+    if s.isValid() and max(s.width(), s.height()) > max_side:
+        reader.setScaledSize(s.scaled(max_side, max_side, Qt.KeepAspectRatio))
+    img = reader.read()
+    return None if img.isNull() else img
+
+
+NOTE_STYLES = {  # aspetto delle note del carosello: sfondo, testo, bordo
+    "glass": ("rgba(140,140,150,0.16)", None, "rgba(140,140,150,0.35)"),  # si vede su ogni tema
+    "dark": ("#2C2C2E", "#F5F5F7", "#3A3A3C"),
+    "light": ("#FFFFFF", "#1C1C1E", "#E3E3E8"),
+    "paper": (NOTE_COLORS["giallo"], NOTE_INK, "rgba(0,0,0,0.08)"),
+}
+
+
+class MediaView(QWidget):
+    """Foto o locandina con angoli arrotondati: l'immagine intera al centro su una versione sfumata di sé stessa,
+    il titolo in basso. Clic = apri il file."""
+    clicked = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.img, self.caption, self.video = None, "", False
+        self.setCursor(Qt.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def set_media(self, caption, video, img=None):
+        self.caption, self.video, self.img = caption, video, img
+        self.update()
+
+    def set_image(self, img):
+        self.img = img
+        self.update()
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        r = QRectF(self.rect())
+        p.setClipPath(squircle_path(r, 22))
+        p.fillRect(r, QColor("#111113"))
+        if self.img is not None:
+            iw, ih = self.img.width(), self.img.height()
+            # sfondo: la stessa immagine a tutto riquadro, scurita
+            k = max(r.width() / iw, r.height() / ih)
+            p.setOpacity(0.35)
+            p.drawImage(QRectF((r.width() - iw * k) / 2, (r.height() - ih * k) / 2, iw * k, ih * k), self.img)
+            p.setOpacity(1.0)
+            k = min(r.width() / iw, r.height() / ih)
+            p.drawImage(QRectF((r.width() - iw * k) / 2, (r.height() - ih * k) / 2, iw * k, ih * k), self.img)
+        elif self.caption:  # niente immagine: segnaposto con il titolo grande
+            g = QLinearGradient(r.topLeft(), r.bottomRight())
+            g.setColorAt(0, QColor("#2A2A35"))
+            g.setColorAt(1, QColor("#121216"))
+            p.fillRect(r, g)
+            f = QFont(self.font())
+            f.setPixelSize(54)
+            p.setFont(f)
+            p.setPen(QColor(255, 255, 255, 90))
+            p.drawText(r.adjusted(0, 0, 0, -r.height() * 0.2), Qt.AlignCenter, "▶" if self.video else "◻")
+            f.setPixelSize(20)
+            f.setBold(True)
+            p.setFont(f)
+            p.setPen(QColor("#E5E5EA"))
+            p.drawText(r.adjusted(24, r.height() * 0.45, -24, -24), Qt.AlignHCenter | Qt.AlignTop | Qt.TextWordWrap,
+                       self.caption)
+            return
+        if self.caption:
+            band = QRectF(0, r.height() - 58, r.width(), 58)
+            g = QLinearGradient(band.topLeft(), band.bottomLeft())
+            g.setColorAt(0, QColor(0, 0, 0, 0))
+            g.setColorAt(1, QColor(0, 0, 0, 190))
+            p.fillRect(band, g)
+            f = QFont(self.font())
+            f.setBold(True)
+            p.setFont(f)
+            p.setPen(QColor("#FFFFFF"))
+            text = ("▶  " if self.video else "") + self.caption
+            p.drawText(band.adjusted(16, 0, -16, -12), Qt.AlignLeft | Qt.AlignBottom,
+                       p.fontMetrics().elidedText(text, Qt.ElideRight, int(band.width() - 32)))
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.clicked.emit()
+
+    def wheelEvent(self, e):
+        e.ignore()
+
+
+def carousel_data(store):
+    """data["carousel"] in forma: impostazioni comuni (intervallo, aspetto delle note, Wikipedia) e l'elenco dei
+    pannelli, ognuno con la sua cartella, le sue note e il file mostrato. C'è sempre almeno un pannello."""
+    c = store.data.get("carousel")
+    c = c if isinstance(c, dict) else {}
+    for k, v in (("interval", 10), ("note_style", "paper"), ("wiki", False)):
+        c.setdefault(k, v)
+    panels = [p for p in c.get("panels", []) if isinstance(p, dict) and p.get("id")]
+    if "folder" in c or "notes" in c:  # vecchio formato, un solo carosello
+        panels.insert(0, {"id": "main", "folder": c.pop("folder", ""), "notes": c.pop("notes", {}),
+                          "current": c.pop("current", "")})
+    if not panels:
+        panels = [{"id": "main"}]
+    for p in panels:
+        p.setdefault("name", "")
+        p.setdefault("folder", "")
+        p.setdefault("current", "")
+        if not isinstance(p.get("notes"), dict):
+            p["notes"] = {}
+    c["panels"] = panels
+    store.data["carousel"] = c
+    return c
+
+
+def carousel_title(p):
+    return p.get("name") or (os.path.basename(os.path.normpath(p["folder"])) if p.get("folder") else "") \
+        or _("Carosello")
+
+
+class CarouselPanel(Panel):
+    """Foto e video di una cartella, uno alla volta; ogni file può avere una sua nota, visibile di lato
+    con la dashboard allargata o staccata. Se ne possono avere più di uno, ognuno sulla sua cartella."""
+
+    def __init__(self, store, pid):
+        mine = next((p for p in store.data["carousel"]["panels"] if p["id"] == pid), {})
+        super().__init__(carousel_title(mine))
+        self.store, self.pid = store, pid
+        self.items, self.idx, self.expanded = [], 0, False
+        self.prev_btn = small_button("‹", _("Precedente"), lambda: self.step(-1))
+        self.play_btn = small_button("Ⅱ", _("Pausa"), self.toggle_play)
+        self.next_btn = small_button("›", _("Successiva"), lambda: self.step(1))
+        for b in (self.prev_btn, self.play_btn, self.next_btn):
+            b.setFixedSize(32, 28)
+            b.setStyleSheet(f"QPushButton {{ padding:0; font-size:15px; font-weight:600; color:{T['ink']}; "
+                            f"background:{T['surface2']}; border:none; border-radius:14px; }}"
+                            f"QPushButton:disabled {{ color:{T['muted']}; }}")
+            self.head.addWidget(b, 0, Qt.AlignTop)
+        self.empty = label("", "msg", wrap=True)
+        self.lay.addWidget(self.empty)
+        self.row = QWidget()
+        row = QHBoxLayout(self.row)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(12)
+        self.view = MediaView()
+        self.view.clicked.connect(self.open_current)
+        row.addWidget(self.view, 3)
+        self.note_frame = QFrame()
+        self.note_frame.setObjectName("photonote")
+        nl = QVBoxLayout(self.note_frame)
+        nl.setContentsMargins(16, 12, 14, 12)
+        nl.setSpacing(6)
+        self.note_title = QLabel()
+        self.note_title.setWordWrap(True)
+        nl.addWidget(self.note_title)
+        self.note = QPlainTextEdit()
+        self.note.setFrameShape(QFrame.NoFrame)
+        self.note.setPlaceholderText(_("Una nota per questo file…"))
+        self.note.textChanged.connect(self.note_changed)
+        nl.addWidget(self.note, 1)
+        row.addWidget(self.note_frame, 2)
+        self.lay.addWidget(self.row)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(lambda: self.step(1))
+        self.playing = True
+        self.apply_note_style()
+        self.set_expanded(False)
+        self.load()
+
+    @property
+    def c(self):  # impostazioni comuni a tutti i caroselli
+        return self.store.data["carousel"]
+
+    @property
+    def p(self):  # questo carosello: cartella, note, file mostrato
+        for p in self.store.data["carousel"]["panels"]:
+            if p["id"] == self.pid:
+                return p
+        return {"id": self.pid, "name": "", "folder": "", "notes": {}, "current": ""}
+
+    def folder(self):
+        f = self.p.get("folder") or ""
+        return f if f and os.path.isdir(f) else ""
+
+    def load(self):
+        """Rilegge la cartella (in background)."""
+        self.items = []
+        if not self.folder():
+            self.empty.setText(_("Scegli una cartella di foto o video: ⚙ → Carosello."))
+            self.show_state()
+            return
+        self.empty.setText(_("Cerco foto e video…"))
+        self.show_state()
+        run_bg(media.scan, (self.folder(),), self.loaded,
+               lambda m: (self.set_error(_("Non riesco a leggere la cartella"), m), self.show_state()))
+
+    def loaded(self, items):
+        self.items = items
+        rels = [i["rel"] for i in items]
+        self.idx = rels.index(self.p["current"]) if self.p.get("current") in rels else 0
+        if not items:
+            self.empty.setText(_("Nessuna foto o video in questa cartella."))
+        self.show_state()
+        self.show_item()
+
+    def show_state(self):
+        has = bool(self.items)
+        self.empty.setVisible(not has)
+        self.row.setVisible(has)
+        for b in (self.prev_btn, self.play_btn, self.next_btn):
+            b.setVisible(has and not self.collapsed)
+        self.restart_timer()
+
+    def set_collapsed(self, on, save=True):
+        super().set_collapsed(on, save)
+        if not on:
+            self.show_state()
+
+    def set_expanded(self, on):
+        """Allargata o staccata: la nota compare di fianco e l'immagine si fa più grande."""
+        self.expanded = on
+        self.note_frame.setVisible(on)
+        self.view.setFixedHeight(440 if on else 300)
+
+    def apply_note_style(self):
+        bg, ink, border = NOTE_STYLES.get(self.c.get("note_style"), NOTE_STYLES["paper"])
+        ink = ink or T["ink"]
+        self.note_frame.setStyleSheet(
+            f"QFrame#photonote {{ background:{bg}; border:1px solid {border}; border-radius:18px; }}"
+            f"QPlainTextEdit {{ background:transparent; color:{ink}; border:none; font-size:14px; }}"
+            f"QLabel {{ background:transparent; color:{ink}; font-weight:600; font-size:13px; }}")
+
+    def current(self):
+        return self.items[self.idx] if self.items else None
+
+    def show_item(self):
+        it = self.current()
+        if not it:
+            return
+        rel = it["rel"]
+        if self.p.get("current") != rel:
+            self.p["current"] = rel
+            self.store.save()
+        cap = media.title(rel)
+        self.view.set_media(cap, it["kind"] == "video")
+        self.set_status(f"{self.idx + 1} / {len(self.items)}")
+        self.note_title.setText(cap)
+        self.note.blockSignals(True)
+        self.note.setPlainText(self.p["notes"].get(rel, ""))
+        self.note.blockSignals(False)
+        run_bg(self.image_for, (it,), lambda img, r=rel: self.got_image(r, img),
+               lambda m, r=rel: log_error(_("Carosello"), f"{r}: {m}"))
+        nxt = self.items[(self.idx + 1) % len(self.items)]  # prepara la locandina della prossima
+        if nxt["kind"] == "video" and self.c.get("wiki"):
+            run_bg(self.image_for, (nxt, True), lambda _i: None, lambda _m: None)
+        self.restart_timer()
+
+    def image_for(self, it, only_cache=False):
+        """Immagine da mostrare (in background): la foto; per i video la locandina ufficiale da Wikipedia (se
+        attiva), altrimenti la copertina nella cartella, altrimenti la miniatura di Windows."""
+        path = os.path.join(self.folder(), it["rel"])
+        if it["kind"] == "image":
+            return read_image(path)
+        if self.c.get("wiki"):
+            name, year = media.title_parts(it["rel"])
+            try:
+                p = poster_for(self.store.dir / "posters", name, year)
+            except requests.RequestException:
+                p = ""  # senza rete: si va avanti con quello che c'è
+            if only_cache:
+                return None
+            if p:
+                return read_image(p)
+        if it.get("poster"):
+            img = read_image(it["poster"])
+            if img is not None:
+                return img
+        return shell_thumbnail(path)
+
+    def got_image(self, rel, img):
+        it = self.current()
+        if it and it["rel"] == rel:
+            self.view.set_image(img)
+
+    def step(self, d):
+        if self.items:
+            self.idx = (self.idx + d) % len(self.items)
+            self.show_item()
+
+    def toggle_play(self):
+        self.playing = not self.playing
+        self.play_btn.setText("Ⅱ" if self.playing else "▶")
+        self.play_btn.setToolTip(_("Pausa") if self.playing else _("Riproduci"))
+        self.restart_timer()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.restart_timer()
+
+    def hideEvent(self, e):
+        super().hideEvent(e)
+        self.timer.stop()  # pannello nascosto o finestra ridotta: niente giri a vuoto
+
+    def restart_timer(self):
+        sec = int(self.c.get("interval") or 0)
+        self.timer.stop()
+        self.play_btn.setEnabled(sec > 0)
+        if self.playing and sec > 0 and len(self.items) > 1 and self.isVisible() and not self.collapsed:
+            self.timer.start(sec * 1000)
+
+    def note_changed(self):
+        it = self.current()
+        if not it:
+            return
+        text = self.note.toPlainText()
+        if text.strip():
+            self.p["notes"][it["rel"]] = text
+        else:
+            self.p["notes"].pop(it["rel"], None)
+        self.store.save()
+        self.restart_timer()  # mentre scrivi non cambia foto
+
+    def open_current(self):
+        it = self.current()
+        if it:
+            open_url(QUrl.fromLocalFile(os.path.join(self.folder(), it["rel"])).toString())
+
+
 # ---------------------------------------------------------------- note
 class Note(Squircle):
     def __init__(self, data, on_change, on_delete):
@@ -3433,7 +3892,7 @@ def set_autostart(on):
 
 
 # ---------------------------------------------------------------- impostazioni (modalità configurazione)
-PANELS = [("notes", "Note"), ("calendar", "Calendario"), ("tasks", "Task"), ("meals", "Pasti"), ("weather", "Meteo"),
+PANELS = [("notes", "Note"), ("carousel", "Carosello"), ("calendar", "Calendario"), ("tasks", "Task"), ("meals", "Pasti"), ("weather", "Meteo"),
           ("market", "Mercati"), ("apps", "App")]
 
 
@@ -3458,7 +3917,7 @@ class SettingsPanel(Panel):
         self.tabs.setStyleSheet("QTabBar#tabs::tab { padding:6px 8px; min-width:0; }")
         self.root = self.lay
         self.root.addWidget(self.tabs)
-        self.pages, self.panel_cbs = [], {}
+        self.pages, self.page_keys, self.panel_cbs = [], [], {}
         self.general = self.page(_("Generale"))
         self.bottom = QCheckBox(_("Resta sul desktop, sotto le altre finestre"))
         self.bottom.setChecked(bool(store.data.get("on_bottom")))
@@ -3470,6 +3929,20 @@ class SettingsPanel(Panel):
         self.lay.addWidget(self.auto)
         self.side_btns = self.segmented(_("Lato dello schermo"), [("left", _("Sinistra")), ("right", _("Destra"))],
                                         main.set_side)
+        screens = QGuiApplication.screens()
+        primary = QGuiApplication.primaryScreen()
+        opts = [("", _("Principale"))]
+        if len(screens) > 1 or store.data.get("screen"):
+            opts += [(screen_key(s), _("Schermo {n}", n=i + 1) + f" · {s.size().width()}×{s.size().height()}"
+                      + (" ★" if s is primary else "")) for i, s in enumerate(screens)]
+            opts.append(("mouse", _("Dove c'è il mouse")))
+        self.screen_btns = self.segmented(_("Schermo"), opts, main.set_screen, stacked=True)
+        names = {screen_key(s): s.name() for s in screens}
+        for k, b in self.screen_btns.items():
+            if k == "mouse":
+                b.setToolTip(_("Con la scorciatoia la dashboard compare sullo schermo dove hai il mouse"))
+            elif k in names:
+                b.setToolTip(names[k] + (" — " + _("schermo principale") if primary is not None and names[k] == primary.name() else ""))
         self.theme_btns = self.segmented(_("Aspetto"), [("dark", _("Scuro")), ("light", _("Chiaro")), ("glass", _("Vetro"))], main.set_theme)
         self.lang_btns = self.segmented(_("Lingua"), LANGUAGES, main.set_language, stacked=True)
 
@@ -3491,6 +3964,51 @@ class SettingsPanel(Panel):
         self.page(_("Note"), "notes")
         self.lay.addWidget(label(_("Le note si scrivono direttamente sulla bacheca: «+ Nota» per aggiungerne una, "
                                    "i pallini per cambiare colore."), "status", wrap=True))
+
+        self.page(_("Carosello"), "carousel")
+        self.section(_("Caroselli"))
+        panels = store.data["carousel"]["panels"]
+        for p in panels:
+            row = QHBoxLayout()
+            row.setSpacing(6)
+            lb = label(f"<b>{html.escape(carousel_title(p))}</b><br>"
+                       f"{html.escape(p.get('folder') or _('Nessuna cartella'))}", wrap=True)
+            lb.setTextFormat(Qt.RichText)
+            row.addWidget(lb, 1)
+            row.addWidget(small_button(_("Cartella…"), _("La cartella di foto o video da mostrare"),
+                                       lambda _c=False, i=p["id"]: self.choose_folder(i)))
+            row.addWidget(small_button(_("Rinomina"), _("Il titolo del pannello"),
+                                       lambda _c=False, i=p["id"]: self.rename_carousel(i)))
+            if len(panels) > 1:
+                x = small_button("✕", _("Togli questo carosello (le sue note vanno perse)"),
+                                 lambda _c=False, i=p["id"]: self.remove_carousel(i))
+                x.setStyleSheet("padding:1px 7px; min-height:14px;")
+                row.addWidget(x)
+            self.lay.addLayout(row)
+        self.lay.addWidget(small_button(_("+ Carosello"), _("Un altro pannello, su un'altra cartella"),
+                                        self.add_carousel), 0, Qt.AlignLeft)
+        self.section(_("Tutti i caroselli"))
+        self.interval_btns = self.segmented(
+            _("Cambia ogni"), [(0, _("Mai")), (5, "5 s"), (10, "10 s"), (30, "30 s"), (60, "1 min")],
+            lambda k: self.set_carousel("interval", k), stacked=True)
+        self.nstyle_btns = self.segmented(
+            _("Aspetto delle note"), [("glass", _("Vetro")), ("dark", _("Scuro")), ("light", _("Chiaro")),
+                                      ("paper", _("Carta"))],
+            lambda k: self.set_carousel("note_style", k), stacked=True)
+        self.lay.addWidget(label(_("Le note stanno di fianco a ogni foto e si vedono con la dashboard allargata "
+                                   "(↔) o staccata (⛶)."), "status", wrap=True))
+        self.section(_("Film"))
+        self.wiki_cb = QCheckBox(_("Locandine ufficiali da Wikipedia per i video"))
+        self.wiki_cb.toggled.connect(lambda on: self.set_carousel("wiki", on))
+        self.lay.addWidget(self.wiki_cb)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addWidget(small_button(_("Cerca di nuovo le locandine"),
+                                   _("Dimentica le locandine salvate e quelle non trovate"), self.reset_posters))
+        row.addStretch(1)
+        self.lay.addLayout(row)
+        self.lay.addWidget(label(_("Il titolo del film, preso dal nome del file, viene cercato su Wikipedia."),
+                                 "status", wrap=True))
 
         self.page(_("Calendario"), "calendar")
         row = QHBoxLayout()
@@ -3632,6 +4150,7 @@ class SettingsPanel(Panel):
         lay.setSpacing(self.root.spacing())
         self.root.addWidget(w)
         self.pages.append(w)
+        self.page_keys.append(key)
         self.tabs.addTab(title.replace("&", "&&"))
         self.lay = lay
         if key:
@@ -3645,6 +4164,68 @@ class SettingsPanel(Panel):
         SettingsPanel.last_tab = i
         for j, p in enumerate(self.pages):
             p.setVisible(j == i)
+        if hasattr(self.main, "dock"):
+            self.main.sync_dock()  # le app compaiono in fondo solo nella scheda «App»
+
+    def current_key(self):
+        i = self.tabs.currentIndex()
+        return self.page_keys[i] if 0 <= i < len(self.page_keys) else None
+
+    def carousel_panel(self, pid):
+        return next(p for p in self.main.store.data["carousel"]["panels"] if p["id"] == pid)
+
+    def choose_folder(self, pid):
+        p = self.carousel_panel(pid)
+        f = QFileDialog.getExistingDirectory(self, _("Cartella del carosello"), p.get("folder") or str(Path.home()))
+        if f:
+            p["folder"], p["current"] = os.path.normpath(f), ""
+            self.main.store.save()
+            rebuild_window(self.main)  # titoli e pannelli nuovi
+
+    def rename_carousel(self, pid):
+        p = self.carousel_panel(pid)
+        name, ok = QInputDialog.getText(self, _("Carosello"), _("Titolo del pannello (vuoto = nome della cartella):"),
+                                        text=p.get("name", ""))
+        if ok:
+            p["name"] = name.strip()
+            self.main.store.save()
+            rebuild_window(self.main)
+
+    def add_carousel(self):
+        f = QFileDialog.getExistingDirectory(self, _("Cartella del nuovo carosello"), str(Path.home()))
+        if f:
+            self.main.store.data["carousel"]["panels"].append(
+                {"id": uuid.uuid4().hex[:8], "name": "", "folder": os.path.normpath(f), "notes": {}, "current": ""})
+            self.main.store.save()
+            rebuild_window(self.main)
+
+    def remove_carousel(self, pid):
+        p = self.carousel_panel(pid)
+        n = len(p.get("notes", {}))
+        msg = _("Togliere il carosello «{name}»?", name=carousel_title(p))
+        if n:
+            msg += "\n" + _("Le sue {n} note vanno perse.", n=n)
+        if QMessageBox.question(self, APP_NAME, msg) == QMessageBox.Yes:
+            c = self.main.store.data["carousel"]
+            c["panels"] = [q for q in c["panels"] if q["id"] != pid]
+            self.main.store.save()
+            rebuild_window(self.main)
+
+    def set_carousel(self, key, value):
+        self.main.store.data["carousel"][key] = value
+        self.main.store.save()
+        for car in self.main.carousels:
+            if key == "note_style":
+                car.apply_note_style()
+            elif key == "interval":
+                car.restart_timer()
+            elif key == "wiki":
+                car.show_item()
+
+    def reset_posters(self):
+        shutil.rmtree(self.main.store.dir / "posters", ignore_errors=True)
+        for car in self.main.carousels:
+            car.show_item()
 
     def edit_people(self):
         m = self.main.store.data["meals"]
@@ -3692,7 +4273,10 @@ class SettingsPanel(Panel):
                              (self.music_btns, d.get("music") if d.get("music") in MUSIC else ""),
                              (self.ai_btns, d.get("ai") if d.get("ai") in AI_APPS else ""),
                              (self.lang_btns, language()),
-                             (self.mlabel_btns, "symbol" if d.get("market_labels") == "symbol" else "name")):
+                             (self.mlabel_btns, "symbol" if d.get("market_labels") == "symbol" else "name"),
+                             (self.interval_btns, d["carousel"].get("interval", 10)),
+                             (self.nstyle_btns, d["carousel"].get("note_style", "paper")),
+                             (self.screen_btns, d.get("screen") if d.get("screen") in self.screen_btns else "")):
             for k, b in group.items():
                 b.setChecked(k == value)
         presets = {**PRESET_DEFAULTS, **d.get("presets", {})}
@@ -3705,6 +4289,10 @@ class SettingsPanel(Panel):
                 cb.blockSignals(False)
         people = d.get("meals", {}).get("people") or meals.empty()["people"]
         self.people_label.setText(", ".join(p["name"] for p in people))
+        if self.wiki_cb.isChecked() != bool(d["carousel"].get("wiki")):
+            self.wiki_cb.blockSignals(True)
+            self.wiki_cb.setChecked(bool(d["carousel"].get("wiki")))
+            self.wiki_cb.blockSignals(False)
 
 
 # ---------------------------------------------------------------- finestra
@@ -3882,6 +4470,9 @@ class Main(QMainWindow):
         self.weather = WeatherPanel(store)
         self.meals = MealsPanel(store, self.t)
         self.meals.to_note.connect(self.shopping_note)
+        self.carousels = [CarouselPanel(store, p["id"]) for p in carousel_data(store)["panels"]]
+        for car in self.carousels:
+            car.set_expanded(bool(store.data.get("wide") or store.data.get("detached")))
         self.tasksp.changed.connect(lambda: (self.calp.paint_days(), self.calp.render_agenda()))
         self.calp.loaded.connect(self.tasksp.set_days)
         self.settings = SettingsPanel(self)
@@ -3906,8 +4497,10 @@ class Main(QMainWindow):
         pair.setSpacing(12)
         pair.addWidget(self.calp, 1)
         pair.addWidget(self.tasksp, 1)
-        for key, w in (("notes", self.notes), ("calendar", self.calp), ("tasks", self.tasksp),
-                       ("meals", self.meals), ("weather", self.weather), ("market", self.market)):
+        for key, w in ([("notes", self.notes)] +
+                       [("carousel" if c.pid == "main" else f"carousel-{c.pid}", c) for c in self.carousels] +
+                       [("calendar", self.calp), ("tasks", self.tasksp), ("meals", self.meals),
+                        ("weather", self.weather), ("market", self.market)]):
             w.enable_collapse(store, key)
             w.collapsedChanged.connect(self.align_pair)
         self.align_pair()
@@ -3928,11 +4521,11 @@ class Main(QMainWindow):
         self.dock_to_screen()
         app = QGuiApplication.instance()
         app.screenAdded.connect(self._redock_later)
+        app.screenAdded.connect(self.watch_screen)
         app.screenRemoved.connect(self._redock_later)
         app.primaryScreenChanged.connect(self._redock_later)
-        scr = QGuiApplication.primaryScreen()
-        if scr is not None:
-            scr.availableGeometryChanged.connect(self._redock_later)
+        for scr in QGuiApplication.screens():  # barra delle applicazioni spostata o ridimensionata, su ogni schermo
+            self.watch_screen(scr)
         if config:
             QTimer.singleShot(0, lambda: self.set_config_mode(True))
 
@@ -3950,12 +4543,13 @@ class Main(QMainWindow):
     # ---- impostazioni
     def apply_visibility(self):
         hidden = set(self.store.data.get("hidden", []))
-        for key, w in (("notes", self.notes), ("calendar", self.calp), ("tasks", self.tasksp),
-                       ("meals", self.meals), ("weather", self.weather), ("market", self.market),
-                       ("apps", self.dock)):
+        for key, w in ([("notes", self.notes)] + [("carousel", c) for c in self.carousels] +
+                       [("calendar", self.calp), ("tasks", self.tasksp), ("meals", self.meals),
+                        ("weather", self.weather), ("market", self.market), ("apps", self.dock)]):
             w.setVisible(key not in hidden)
         if hasattr(self, "settings"):
             self.settings.sync()
+            self.sync_dock()
 
     def shopping_note(self, text):
         """Scrive la spesa nella nota «Spesa» (la crea se non c'è) e la porta in cima."""
@@ -4225,7 +4819,7 @@ class Main(QMainWindow):
         for c in (self.col_a, self.col_b):
             while c.count():
                 c.takeAt(0)
-        left = [self.notes, self.pair_w]
+        left = [self.notes, *self.carousels, self.pair_w]
         right = [self.meals, self.weather, self.market]
         for w in left + (right if not two else []):
             self.col_a.addWidget(w)
@@ -4250,6 +4844,11 @@ class Main(QMainWindow):
     def show_in_mode(self):
         """Mostra la finestra com'è impostata: staccata parte a schermo intero (massimizzata)."""
         if self.store.data.get("detached"):
+            scr = self.target_screen()
+            if scr is not None and QGuiApplication.screenAt(self.geometry().center()) is not scr:
+                g = scr.availableGeometry()  # si massimizza sullo schermo scelto
+                self.showNormal()
+                self.setGeometry(g.adjusted(60, 60, -60, -60))
             self.showMaximized()
         else:
             self.showNormal()
@@ -4269,12 +4868,16 @@ class Main(QMainWindow):
         self.store.data["wide"] = on
         self.store.save()
         self.sync_window_buttons()
+        for car in self.carousels:
+            car.set_expanded(on)
         self.dock_to_screen()
 
     def set_detached(self, on):
         self.store.data["detached"] = on
         self.store.save()
         self.sync_window_buttons()
+        for car in self.carousels:
+            car.set_expanded(bool(on or self.store.data.get("wide")))
         self.setMinimumSize(0, 0)
         self.setMaximumSize(16777215, 16777215)  # toglie la misura fissa della barra
         self.setWindowFlags(self.window_flags())  # nasconde la finestra: va rimostrata
@@ -4282,10 +4885,10 @@ class Main(QMainWindow):
             self.setMinimumSize(420, 480)
         self.show_in_mode()
 
-    def dock_to_screen(self):
+    def dock_to_screen(self, follow=False):
         if self.store.data.get("detached"):
             return  # finestra normale: posizione e misura le decide chi la usa
-        scr = QGuiApplication.primaryScreen()
+        scr = self.target_screen(follow)
         if scr is None:
             return
         g = scr.availableGeometry()  # schermo meno la barra delle applicazioni
@@ -4294,6 +4897,33 @@ class Main(QMainWindow):
         self.setMinimumSize(0, 0)
         self.setGeometry(x, g.top(), w, g.height())
         self.setFixedSize(w, g.height())
+
+    def target_screen(self, follow=False):
+        """Lo schermo su cui sta la dashboard: il principale, uno scelto (se è collegato) o quello col mouse
+        (solo quando la richiami, follow=True: altrimenti resta dov'è)."""
+        want = self.store.data.get("screen") or ""
+        if want == "mouse":
+            here = None if follow or not self.isVisible() else QGuiApplication.screenAt(self.geometry().center())
+            scr = here or QGuiApplication.screenAt(QCursor.pos())
+            if scr is not None:
+                return scr
+        elif want:
+            for scr in QGuiApplication.screens():
+                if screen_key(scr) == want:
+                    return scr
+            # schermo scollegato: intanto il principale, ci torna da sola quando lo ricolleghi
+        return QGuiApplication.primaryScreen()
+
+    def watch_screen(self, scr):
+        scr.availableGeometryChanged.connect(self._redock_later)
+
+    def set_screen(self, name):
+        self.store.data["screen"] = name
+        self.store.save()
+        if self.store.data.get("detached"):
+            self.show_in_mode()
+        else:
+            self.dock_to_screen(follow=True)
 
     def set_side(self, side):
         self.store.data["side"] = side
@@ -4306,17 +4936,19 @@ class Main(QMainWindow):
         if self.gear.isChecked() != on:
             self.gear.setChecked(on)  # richiama questa funzione tramite toggled
             return
-        # con le impostazioni aperte le app scorrono sotto di esse; chiuse, tornano fisse in fondo
-        if on:
-            self.overlay_lay.insertWidget(1, self.dock)
-        else:
-            self.foot.addWidget(self.dock)
-        self.dock.setVisible("apps" not in self.store.data.get("hidden", []))
+        # le app restano fisse in fondo; con le impostazioni aperte si vedono solo nella scheda «App»
         self.overlay.setVisible(on)
+        self.sync_dock()
         if on:
             self.stack.setCurrentWidget(self.overlay)  # sopra la colonna
             self.overlay.verticalScrollBar().setValue(0)
         self.dock.set_editing(on)
+
+    def sync_dock(self):
+        show = "apps" not in self.store.data.get("hidden", [])
+        if show and self.gear.isChecked() and hasattr(self, "settings"):
+            show = self.settings.current_key() == "apps"
+        self.dock.setVisible(show)
 
     def tick(self):
         now = dt.datetime.now()

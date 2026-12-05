@@ -20,7 +20,8 @@ notes, calendar, tasks, the weather, the markets and your favourite apps one gla
 - Starts with Windows (optional), minimizes with the – button and closes with ✕
 - **↔ Widen**: the sidebar grows to half the screen; press it again to go back to 30%
 - **⛶ Detach**: SiDD becomes a normal window (title bar, resizable, maximized at first); press it again to dock it back to the edge. When the window is wide enough the panels sit in **two columns**
-- Settings open **over the column**, with a **tab per panel** (General, Notes, Calendar, Tasks, Meals, Weather, Markets, Apps); each tab can show or hide its panel. The app dock stays pinned at the bottom
+- **Several screens**: in settings → General → Screen pick the main screen, a specific one, or "where the mouse is" (the shortcut brings SiDD to the screen you are using). If the chosen screen is unplugged SiDD moves to the main one and goes back when you plug it in again; detached, it opens maximized on the chosen screen
+- Settings open **over the column**, with a **tab per panel** (General, Notes, Carousel, Calendar, Tasks, Meals, Weather, Markets, Apps); each tab can show or hide its panel. The app dock stays pinned at the bottom and, with the settings open, shows only on the Apps tab
 - Errors (no connection, data not available) show as a small **red dot** next to the card title instead of filling the card; settings → "Export error log" saves the details
 - If another program changes `data.json` (for example a script editing the notes), SiDD reloads it instead of overwriting it
 - **Global keyboard shortcut** to show or hide the sidebar (default Ctrl+Alt+D, change it or turn it off in the settings)
@@ -33,6 +34,14 @@ notes, calendar, tasks, the weather, the markets and your favourite apps one gla
 - Coloured sticky notes (yellow, pink, mint, blue), saved automatically while you type
 - New notes get a **random colour**, never the same as the last one
 - Change the colour with the dots, delete with confirmation
+
+### Carousel
+- Photos and videos from a folder (subfolders included), one at a time: ‹ › to browse, play/pause, change every 5 s to 1 minute or never
+- **Click** to open the photo or video in its usual app
+- A **note for each file**, beside it: shown when SiDD is widened (↔) or detached (⛶). Note style: Glass, Dark, Light or Paper
+- **More than one carousel**, each on its own folder (settings → Carousel → "+ Carousel"); rename or remove them there
+- Movies: the title is read from the file name; optionally the **official poster from Wikipedia** (resized and kept in the data folder), otherwise a poster image in the movie's folder, otherwise the Windows thumbnail. Extras and samples are skipped
+- Hidden until you switch it on (settings → Carousel)
 
 ### Calendar
 - **Google Calendar** sync through the secret iCal address (read-only, several calendars supported, refresh every 5 minutes)
@@ -88,7 +97,7 @@ notes, calendar, tasks, the weather, the markets and your favourite apps one gla
 
 ### Privacy
 - Everything stays on your PC in `%APPDATA%\SiDD\data.json` (settings → "Data folder")
-- The only connections are to Google Calendar (your iCal address), Open-Meteo (weather for the location you set), Yahoo Finance/Stooq (market data), the GitHub API (update check), the sites you add as app links (once, to get their icon) and, only when you send a bug report, the report form service
+- The only connections are to Google Calendar (your iCal address), Open-Meteo (weather for the location you set), Yahoo Finance/Stooq (market data), the GitHub API (update check), the sites you add as app links (once, to get their icon), Wikipedia (only if you switch on carousel posters: the movie titles taken from your file names) and, only when you send a bug report, the report form service
 
 ![Settings](docs/screenshot-settings.png)
 
@@ -125,8 +134,9 @@ A preset has either a `path` (file, program or link) or a list of `choices`: eac
 | --- | --- |
 | `sidd.py` | the whole app |
 | `meals.py` | meal plan format and the shopping list worked out from it (no Qt) |
+| `media.py` | carousel: photos and videos in a folder and readable movie titles from file names (no Qt) |
 | `brands.py` | brand colours of well-known sites for the app tiles |
-| `tests/` | tests of the shopping list: `python -m unittest discover tests` |
+| `tests/` | tests of the shopping list and of the carousel: `python -m unittest discover tests` |
 | `glass.py` | liquid glass panels (specular rim and sheen that follow the pointer) |
 | `i18n.py` | translations |
 | `build.bat` | builds `SiDD.exe` and the shortcuts |
