@@ -585,6 +585,8 @@ TEXTS = {
     "Togli questo carosello (le sue note vanno perse)": {
         "en": "Remove this carousel (its notes are lost)", "fr": "Retirer ce carrousel (ses notes sont perdues)",
         "es": "Quitar este carrusel (se pierden sus notas)", "zh": "移除此轮播（其笔记将丢失）"},
+    "Un file a caso della cartella": {"en": "A random file from the folder", "fr": "Un fichier au hasard du dossier",
+                                      "es": "Un archivo al azar de la carpeta", "zh": "文件夹中的随机文件"},
     "Precedente": {"en": "Previous", "fr": "Précédent", "es": "Anterior", "zh": "上一个"},
     "Successiva": {"en": "Next", "fr": "Suivant", "es": "Siguiente", "zh": "下一个"},
     "Pausa": {"en": "Pause", "fr": "Pause", "es": "Pausa", "zh": "暂停"},
@@ -661,10 +663,7 @@ TEXTS = {
                              "es": "Ensanchar el panel", "zh": "加宽仪表板"},
     "Torna alla larghezza normale": {"en": "Back to normal width", "fr": "Revenir à la largeur normale",
                                      "es": "Volver al ancho normal", "zh": "恢复正常宽度"},
-    "Stacca: usala come una normale finestra a schermo intero": {
-        "en": "Detach: use it as a normal full-screen window",
-        "fr": "Détacher : l’utiliser comme une fenêtre normale en plein écran",
-        "es": "Separar: úsalo como una ventana normal a pantalla completa", "zh": "分离：作为普通的全屏窗口使用"},
+    "A tutto schermo": {"en": "Full screen", "fr": "Plein écran", "es": "Pantalla completa", "zh": "全屏"},
     "Riaggancia al bordo dello schermo": {"en": "Dock back to the screen edge", "fr": "Rattacher au bord de l’écran",
                                           "es": "Volver a anclar al borde de la pantalla", "zh": "重新停靠到屏幕边缘"},
 

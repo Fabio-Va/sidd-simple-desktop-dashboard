@@ -18,8 +18,9 @@ notes, calendar, tasks, the weather, the markets and your favourite apps one gla
 - Every card can be **collapsed** with its chevron, or **hidden** from the settings; the state is remembered
 - Optional "stay on the desktop, below other windows" mode
 - Starts with Windows (optional), minimizes with the – button and closes with ✕
-- **↔ Widen**: the sidebar grows to half the screen; press it again to go back to 30%
-- **⛶ Detach**: SiDD becomes a normal window (title bar, resizable, maximized at first); press it again to dock it back to the edge. When the window is wide enough the panels sit in **two columns**
+- **↔ Widen**: the sidebar grows to half the screen and the panels sit in **two columns** (carousels full width on top); press it again to go back to 30%
+- **⛶ Full screen**: SiDD fills the screen (taskbar excluded) with no title bar, framed like one big card (glass, black or light edge depending on the appearance); press it again to dock it back to the edge
+- The mouse wheel scrolls the sidebar, never switches tabs
 - **Several screens**: in settings → General → Screen pick the main screen, a specific one, or "where the mouse is" (the shortcut brings SiDD to the screen you are using). If the chosen screen is unplugged SiDD moves to the main one and goes back when you plug it in again; detached, it opens maximized on the chosen screen
 - Settings open **over the column**, with a **tab per panel** (General, Notes, Carousel, Calendar, Tasks, Meals, Weather, Markets, Apps); each tab can show or hide its panel. The app dock stays pinned at the bottom and, with the settings open, shows only on the Apps tab
 - Errors (no connection, data not available) show as a small **red dot** next to the card title instead of filling the card; settings → "Export error log" saves the details
@@ -36,8 +37,9 @@ notes, calendar, tasks, the weather, the markets and your favourite apps one gla
 - Change the colour with the dots, delete with confirmation
 
 ### Carousel
-- Photos and videos from a folder (subfolders included), one at a time: ‹ › to browse, play/pause, change every 5 s to 1 minute or never
-- **Click** to open the photo or video in its usual app
+- Photos and videos from a folder (subfolders included): the current one in the middle, the previous and next ones on the sides
+- ‹ › to browse (or click a side), 🎲 for a **random** file of the folder, play/pause, change every 5 s to 1 minute or never
+- **Click** the middle one to open the photo or video in its usual app
 - A **note for each file**, beside it: shown when SiDD is widened (↔) or detached (⛶). Note style: Glass, Dark, Light or Paper
 - **More than one carousel**, each on its own folder (settings → Carousel → "+ Carousel"); rename or remove them there
 - Movies: the title is read from the file name; optionally the **official poster from Wikipedia** (resized and kept in the data folder), otherwise a poster image in the movie's folder, otherwise the Windows thumbnail. Extras and samples are skipped

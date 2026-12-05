@@ -971,12 +971,8 @@ def toggle_window():
     if w.isVisible() and not w.isMinimized():
         w.hide()
     else:
-        if w.store.data.get("detached"):  # riappare com'era (massimizzata o no)
-            w.setWindowState(w.windowState() & ~Qt.WindowMinimized)
-            w.show()
-        else:
-            w.showNormal()
-            w.dock_to_screen(follow=True)  # «dove c'è il mouse»: arriva sullo schermo che stai usando
+        w.showNormal()
+        w.dock_to_screen(follow=True)  # «dove c'è il mouse»: arriva sullo schermo che stai usando
         w.raise_()
         w.activateWindow()
 
@@ -1303,6 +1299,13 @@ class AutoList(QListWidget):
 
     def wheelEvent(self, e):
         e.ignore()  # lascia scorrere la colonna
+
+
+class TabBar(QTabBar):
+    """Schede che non cambiano con la rotella del mouse: la rotella fa scorrere la dashboard."""
+
+    def wheelEvent(self, e):
+        e.ignore()
 
 
 def small_button(text, tip, fn, name=None):
@@ -2074,7 +2077,7 @@ class MarketPanel(Panel):
         self.results = {}   # titolo -> dati scaricati (o errore)
         self.current = None
         # schede in stile browser, una per titolo scelto
-        self.tabs = QTabBar()
+        self.tabs = TabBar()
         self.tabs.setObjectName("tabs")
         self.tabs.setDocumentMode(True)
         self.tabs.setExpanding(False)
@@ -2611,7 +2614,7 @@ class TasksPanel(Panel):
         super().__init__(_("Task"), compact=True)
         self.store, self.t = store, theme
         # due schede: i task e gli eventi della settimana
-        self.tabs = QTabBar()
+        self.tabs = TabBar()
         self.tabs.setObjectName("tabs")
         self.tabs.setDocumentMode(True)
         self.tabs.setExpanding(False)
@@ -3082,7 +3085,7 @@ class MealsPanel(Panel):
         self.store, self.t = store, theme
         store.data["meals"] = meals.normalize(store.data.get("meals"))
         self.day = dt.date.today().weekday()
-        self.tabs = QTabBar()
+        self.tabs = TabBar()
         self.tabs.setObjectName("tabs")
         self.tabs.setDocumentMode(True)
         self.tabs.setExpanding(False)
@@ -3457,73 +3460,110 @@ NOTE_STYLES = {  # aspetto delle note del carosello: sfondo, testo, bordo
 
 
 class MediaView(QWidget):
-    """Foto o locandina con angoli arrotondati: l'immagine intera al centro su una versione sfumata di sé stessa,
-    il titolo in basso. Clic = apri il file."""
-    clicked = Signal()
+    """Tre schede affiancate: il file attuale al centro (immagine intera su una versione sfumata di sé stessa,
+    titolo in basso), il precedente a sinistra e il successivo a destra, più piccoli e scuriti.
+    Clic al centro = apri il file; clic su un lato = vai a quello."""
+    clicked = Signal(int)  # -1 precedente, 0 attuale, 1 successivo
 
     def __init__(self):
         super().__init__()
-        self.img, self.caption, self.video = None, "", False
+        self.slots = [None, None, None]  # {"rel", "caption", "video", "img"} o None
         self.setCursor(Qt.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
-    def set_media(self, caption, video, img=None):
-        self.caption, self.video, self.img = caption, video, img
+    def set_slots(self, slots):
+        self.slots = slots
         self.update()
 
-    def set_image(self, img):
-        self.img = img
+    def set_image(self, rel, img):
+        for s in self.slots:
+            if s and s["rel"] == rel:
+                s["img"] = img
         self.update()
+
+    def rects(self):
+        """Riquadri di precedente, attuale e successivo."""
+        r = QRectF(self.rect())
+        if not (self.slots[0] or self.slots[2]):
+            return [None, r, None]
+        gap = 10
+        cw = r.width() * 0.56
+        sw = (r.width() - cw) / 2 - gap
+        sh = r.height() * 0.82
+        top = (r.height() - sh) / 2
+        center = QRectF(sw + gap, 0, cw, r.height())
+        return [QRectF(0, top, sw, sh) if self.slots[0] else None, center,
+                QRectF(center.right() + gap, top, sw, sh) if self.slots[2] else None]
+
+    @staticmethod
+    def fit(img, r, cover):
+        iw, ih = img.width(), img.height()
+        k = (max if cover else min)(r.width() / iw, r.height() / ih)
+        return QRectF(r.x() + (r.width() - iw * k) / 2, r.y() + (r.height() - ih * k) / 2, iw * k, ih * k)
+
+    def placeholder(self, p, r, s, big):
+        g = QLinearGradient(r.topLeft(), r.bottomRight())
+        g.setColorAt(0, QColor("#2A2A35"))
+        g.setColorAt(1, QColor("#121216"))
+        p.fillRect(r, g)
+        f = QFont(self.font())
+        f.setPixelSize(54 if big else 30)
+        p.setFont(f)
+        p.setPen(QColor(255, 255, 255, 90))
+        p.drawText(r.adjusted(0, 0, 0, -r.height() * 0.2), Qt.AlignCenter, "▶" if s["video"] else "◻")
+        f.setPixelSize(20 if big else 12)
+        f.setBold(True)
+        p.setFont(f)
+        p.setPen(QColor("#E5E5EA"))
+        p.drawText(r.adjusted(12, r.height() * 0.45, -12, -12), Qt.AlignHCenter | Qt.AlignTop | Qt.TextWordWrap,
+                   s["caption"])
 
     def paintEvent(self, _e):
         p = QPainter(self)
         p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-        r = QRectF(self.rect())
-        p.setClipPath(squircle_path(r, 22))
-        p.fillRect(r, QColor("#111113"))
-        if self.img is not None:
-            iw, ih = self.img.width(), self.img.height()
-            # sfondo: la stessa immagine a tutto riquadro, scurita
-            k = max(r.width() / iw, r.height() / ih)
-            p.setOpacity(0.35)
-            p.drawImage(QRectF((r.width() - iw * k) / 2, (r.height() - ih * k) / 2, iw * k, ih * k), self.img)
-            p.setOpacity(1.0)
-            k = min(r.width() / iw, r.height() / ih)
-            p.drawImage(QRectF((r.width() - iw * k) / 2, (r.height() - ih * k) / 2, iw * k, ih * k), self.img)
-        elif self.caption:  # niente immagine: segnaposto con il titolo grande
-            g = QLinearGradient(r.topLeft(), r.bottomRight())
-            g.setColorAt(0, QColor("#2A2A35"))
-            g.setColorAt(1, QColor("#121216"))
-            p.fillRect(r, g)
-            f = QFont(self.font())
-            f.setPixelSize(54)
-            p.setFont(f)
-            p.setPen(QColor(255, 255, 255, 90))
-            p.drawText(r.adjusted(0, 0, 0, -r.height() * 0.2), Qt.AlignCenter, "▶" if self.video else "◻")
-            f.setPixelSize(20)
-            f.setBold(True)
-            p.setFont(f)
-            p.setPen(QColor("#E5E5EA"))
-            p.drawText(r.adjusted(24, r.height() * 0.45, -24, -24), Qt.AlignHCenter | Qt.AlignTop | Qt.TextWordWrap,
-                       self.caption)
-            return
-        if self.caption:
-            band = QRectF(0, r.height() - 58, r.width(), 58)
-            g = QLinearGradient(band.topLeft(), band.bottomLeft())
-            g.setColorAt(0, QColor(0, 0, 0, 0))
-            g.setColorAt(1, QColor(0, 0, 0, 190))
-            p.fillRect(band, g)
-            f = QFont(self.font())
-            f.setBold(True)
-            p.setFont(f)
-            p.setPen(QColor("#FFFFFF"))
-            text = ("▶  " if self.video else "") + self.caption
-            p.drawText(band.adjusted(16, 0, -16, -12), Qt.AlignLeft | Qt.AlignBottom,
-                       p.fontMetrics().elidedText(text, Qt.ElideRight, int(band.width() - 32)))
+        for i in (0, 2, 1):  # i lati prima, il centro sopra
+            r, s = self.rects()[i], self.slots[i]
+            if r is None or s is None:
+                continue
+            p.save()
+            p.setClipPath(squircle_path(r, 22 if i == 1 else 16))
+            p.fillRect(r, QColor("#111113"))
+            img = s.get("img")
+            if i != 1:  # lato: immagine a tutto riquadro, scurita
+                if img is not None:
+                    p.drawImage(self.fit(img, r, True), img)
+                else:
+                    self.placeholder(p, r, s, False)
+                p.fillRect(r, QColor(0, 0, 0, 120))
+                p.restore()
+                continue
+            if img is not None:
+                p.setOpacity(0.35)  # sfondo: la stessa immagine a tutto riquadro, scurita
+                p.drawImage(self.fit(img, r, True), img)
+                p.setOpacity(1.0)
+                p.drawImage(self.fit(img, r, False), img)
+                band = QRectF(r.x(), r.bottom() - 58, r.width(), 58)
+                g = QLinearGradient(band.topLeft(), band.bottomLeft())
+                g.setColorAt(0, QColor(0, 0, 0, 0))
+                g.setColorAt(1, QColor(0, 0, 0, 190))
+                p.fillRect(band, g)
+                f = QFont(self.font())
+                f.setBold(True)
+                p.setFont(f)
+                p.setPen(QColor("#FFFFFF"))
+                text = ("▶  " if s["video"] else "") + s["caption"]
+                p.drawText(band.adjusted(16, 0, -16, -12), Qt.AlignLeft | Qt.AlignBottom,
+                           p.fontMetrics().elidedText(text, Qt.ElideRight, int(band.width() - 32)))
+            else:
+                self.placeholder(p, r, s, True)
+            p.restore()
 
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.LeftButton:
-            self.clicked.emit()
+            for i, r in enumerate(self.rects()):
+                if r is not None and self.slots[i] and r.contains(e.position()):
+                    self.clicked.emit(i - 1)
+                    return
 
     def wheelEvent(self, e):
         e.ignore()
@@ -3567,10 +3607,12 @@ class CarouselPanel(Panel):
         super().__init__(carousel_title(mine))
         self.store, self.pid = store, pid
         self.items, self.idx, self.expanded = [], 0, False
+        self.cache, self.loading = {}, set()  # immagini già pronte e in caricamento, per percorso
         self.prev_btn = small_button("‹", _("Precedente"), lambda: self.step(-1))
         self.play_btn = small_button("Ⅱ", _("Pausa"), self.toggle_play)
         self.next_btn = small_button("›", _("Successiva"), lambda: self.step(1))
-        for b in (self.prev_btn, self.play_btn, self.next_btn):
+        self.rand_btn = small_button("🎲", _("Un file a caso della cartella"), self.random_item)
+        for b in (self.rand_btn, self.prev_btn, self.play_btn, self.next_btn):
             b.setFixedSize(32, 28)
             b.setStyleSheet(f"QPushButton {{ padding:0; font-size:15px; font-weight:600; color:{T['ink']}; "
                             f"background:{T['surface2']}; border:none; border-radius:14px; }}"
@@ -3583,7 +3625,7 @@ class CarouselPanel(Panel):
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(12)
         self.view = MediaView()
-        self.view.clicked.connect(self.open_current)
+        self.view.clicked.connect(self.clicked)
         row.addWidget(self.view, 3)
         self.note_frame = QFrame()
         self.note_frame.setObjectName("photonote")
@@ -3625,6 +3667,7 @@ class CarouselPanel(Panel):
     def load(self):
         """Rilegge la cartella (in background)."""
         self.items = []
+        self.cache.clear()
         if not self.folder():
             self.empty.setText(_("Scegli una cartella di foto o video: ⚙ → Carosello."))
             self.show_state()
@@ -3647,7 +3690,7 @@ class CarouselPanel(Panel):
         has = bool(self.items)
         self.empty.setVisible(not has)
         self.row.setVisible(has)
-        for b in (self.prev_btn, self.play_btn, self.next_btn):
+        for b in (self.rand_btn, self.prev_btn, self.play_btn, self.next_btn):
             b.setVisible(has and not self.collapsed)
         self.restart_timer()
 
@@ -3682,17 +3725,28 @@ class CarouselPanel(Panel):
             self.p["current"] = rel
             self.store.save()
         cap = media.title(rel)
-        self.view.set_media(cap, it["kind"] == "video")
-        self.set_status(f"{self.idx + 1} / {len(self.items)}")
+        n = len(self.items)
+        slots = []
+        for d in (-1, 0, 1):
+            if (d == -1 and n < 3) or (d == 1 and n < 2):
+                slots.append(None)  # con due file il precedente e il successivo coincidono: solo a destra
+                continue
+            o = self.items[(self.idx + d) % n]
+            slots.append({"rel": o["rel"], "caption": media.title(o["rel"]), "video": o["kind"] == "video",
+                          "img": self.cache.get(o["rel"])})
+        self.view.set_slots(slots)
+        self.set_status(f"{self.idx + 1} / {n}")
         self.note_title.setText(cap)
         self.note.blockSignals(True)
         self.note.setPlainText(self.p["notes"].get(rel, ""))
         self.note.blockSignals(False)
-        run_bg(self.image_for, (it,), lambda img, r=rel: self.got_image(r, img),
-               lambda m, r=rel: log_error(_("Carosello"), f"{r}: {m}"))
-        nxt = self.items[(self.idx + 1) % len(self.items)]  # prepara la locandina della prossima
-        if nxt["kind"] == "video" and self.c.get("wiki"):
-            run_bg(self.image_for, (nxt, True), lambda _i: None, lambda _m: None)
+        for d in (0, 1, -1, 2):  # attuale, vicini e quello dopo ancora, così il passaggio è immediato
+            o = self.items[(self.idx + d) % n]
+            if o["rel"] in self.cache or o["rel"] in self.loading:
+                continue
+            self.loading.add(o["rel"])
+            run_bg(self.image_for, (o,), lambda img, r=o["rel"]: self.got_image(r, img),
+                   lambda m, r=o["rel"]: (self.loading.discard(r), log_error(_("Carosello"), f"{r}: {m}")))
         self.restart_timer()
 
     def image_for(self, it, only_cache=False):
@@ -3717,14 +3771,34 @@ class CarouselPanel(Panel):
                 return img
         return shell_thumbnail(path)
 
+    CACHE_SIZE = 16
+
     def got_image(self, rel, img):
-        it = self.current()
-        if it and it["rel"] == rel:
-            self.view.set_image(img)
+        self.loading.discard(rel)
+        self.cache[rel] = img  # anche None: già provato, niente immagine
+        while len(self.cache) > self.CACHE_SIZE:
+            self.cache.pop(next(iter(self.cache)))
+        self.view.set_image(rel, img)
+
+    def reset_images(self):
+        """Locandine cambiate (Wikipedia accesa o spenta, ricerca da rifare): si ricaricano."""
+        self.cache.clear()
+        self.show_item()
+
+    def clicked(self, d):
+        if d:
+            self.step(d)
+        else:
+            self.open_current()
 
     def step(self, d):
         if self.items:
             self.idx = (self.idx + d) % len(self.items)
+            self.show_item()
+
+    def random_item(self):
+        if len(self.items) > 1:
+            self.idx = random.choice([i for i in range(len(self.items)) if i != self.idx])
             self.show_item()
 
     def toggle_play(self):
@@ -3906,7 +3980,7 @@ class SettingsPanel(Panel):
         store = main.store
         self.head.addWidget(small_button(_("Fine"), _("Esci dalla modalità configurazione"),
                                          lambda: main.set_config_mode(False), "primary"))
-        self.tabs = QTabBar()
+        self.tabs = TabBar()
         self.tabs.setObjectName("tabs")
         self.tabs.setDocumentMode(True)
         self.tabs.setExpanding(False)
@@ -3972,7 +4046,9 @@ class SettingsPanel(Panel):
             row = QHBoxLayout()
             row.setSpacing(6)
             lb = label(f"<b>{html.escape(carousel_title(p))}</b><br>"
-                       f"{html.escape(p.get('folder') or _('Nessuna cartella'))}", wrap=True)
+                       # spazio invisibile dopo ogni \ : i percorsi lunghi vanno a capo invece di allargare la barra
+                       f"{html.escape(p.get('folder') or _('Nessuna cartella')).replace(chr(92), chr(92) + chr(8203))}",
+                       wrap=True)
             lb.setTextFormat(Qt.RichText)
             row.addWidget(lb, 1)
             row.addWidget(small_button(_("Cartella…"), _("La cartella di foto o video da mostrare"),
@@ -4220,12 +4296,12 @@ class SettingsPanel(Panel):
             elif key == "interval":
                 car.restart_timer()
             elif key == "wiki":
-                car.show_item()
+                car.reset_images()
 
     def reset_posters(self):
         shutil.rmtree(self.main.store.dir / "posters", ignore_errors=True)
         for car in self.main.carousels:
-            car.show_item()
+            car.reset_images()
 
     def edit_people(self):
         m = self.main.store.data["meals"]
@@ -4247,7 +4323,8 @@ class SettingsPanel(Panel):
 
     def segmented(self, title, options, on_pick, stacked=False):
         """Gruppo di pulsanti a capsula, uno solo acceso."""
-        row = QHBoxLayout()
+        # su più righe (sotto il titolo) le capsule vanno a capo: non allargano mai la barra
+        row = FlowLayout(6) if stacked else QHBoxLayout()
         row.setSpacing(6)
         btns = {}
         for key, text in options:
@@ -4257,8 +4334,10 @@ class SettingsPanel(Panel):
             row.addWidget(b)
         if stacked:
             self.section(title)
-            row.addStretch(1)
-            self.lay.addLayout(row)
+            box = QWidget()
+            box.setLayout(row)
+            row.setContentsMargins(0, 0, 0, 0)
+            self.lay.addWidget(box)
         else:
             outer = QHBoxLayout()
             outer.addWidget(label(title), 1)
@@ -4298,6 +4377,22 @@ class SettingsPanel(Panel):
 # ---------------------------------------------------------------- finestra
 def theme_for(store):
     return {"light": LIGHT, "glass": GLASS}.get(store.data.get("theme"), DARK)
+
+
+def no_window_border(hwnd):
+    """Windows 11 disegna un bordino grigio (e angoli arrotondati) attorno alle finestre: qui niente, il bordo
+    lo fa SiDD."""
+    if SYSTEM != "Windows":
+        return
+    import ctypes
+    try:
+        dwm = ctypes.windll.dwmapi
+        none = ctypes.c_uint(0xFFFFFFFE)  # DWMWA_COLOR_NONE
+        dwm.DwmSetWindowAttribute(ctypes.c_void_p(int(hwnd)), 34, ctypes.byref(none), 4)  # DWMWA_BORDER_COLOR
+        square = ctypes.c_int(1)  # DWMWCP_DONOTROUND
+        dwm.DwmSetWindowAttribute(ctypes.c_void_p(int(hwnd)), 33, ctypes.byref(square), 4)  # angoli
+    except (OSError, AttributeError):
+        pass  # Windows 10: non c'è, e non c'è nemmeno il bordino
 
 
 def enable_blur(hwnd):
@@ -4347,11 +4442,7 @@ def rebuild_window(old):
     sync_custom_markets(old.store)
     new = Main(old.store, config=old.gear.isChecked())
     _windows.append(new)
-    if old.store.data.get("detached") and not old.isMaximized():
-        new.setGeometry(old.geometry())  # staccata e ridimensionata a mano: resta com'era
-        new.show()
-    else:
-        new.show_in_mode()
+    new.show_in_mode()
     old.hide()
     if old in _windows:
         _windows.remove(old)
@@ -4440,9 +4531,18 @@ class Main(QMainWindow):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.NoFrame)
         content = QWidget()
-        cols = QHBoxLayout(content)  # una colonna; due quando la finestra è molto larga
-        cols.setContentsMargins(0, 2, 8, 16)
+        main_col = QVBoxLayout(content)
+        main_col.setContentsMargins(0, 2, 8, 16)
+        main_col.setSpacing(12)
+        self.span_w = QWidget()  # a due colonne: i caroselli a tutta larghezza, sopra le colonne
+        self.span = QVBoxLayout(self.span_w)
+        self.span.setContentsMargins(0, 0, 0, 0)
+        self.span.setSpacing(12)
+        main_col.addWidget(self.span_w)
+        self.cols = cols = QHBoxLayout()  # una colonna; due quando la finestra è larga
+        cols.setContentsMargins(0, 0, 0, 0)
         cols.setSpacing(12)
+        main_col.addLayout(cols, 1)
         self.col_a, self.col_b = QVBoxLayout(), QVBoxLayout()
         for c in (self.col_a, self.col_b):
             c.setContentsMargins(0, 0, 0, 0)
@@ -4539,6 +4639,7 @@ class Main(QMainWindow):
         flag = Qt.AlignTop if any_collapsed else Qt.AlignmentFlag(0)
         self.pair.setAlignment(self.calp, flag)
         self.pair.setAlignment(self.tasksp, flag)
+        self.balance_expanded_columns(bool(self.two_cols))
 
     # ---- impostazioni
     def apply_visibility(self):
@@ -4809,17 +4910,23 @@ class Main(QMainWindow):
 
     # ---- barra agganciata, più larga o finestra normale
     TWO_COLUMNS_FROM = 1100  # larghezza della finestra da cui i pannelli vanno su due colonne
+    TWO_COLUMNS_EXPANDED = 820  # … o da cui ci vanno quando è allargata o staccata
 
     def arrange_columns(self, two):
-        """Una colonna (barra) o due (finestra larga): note, calendario e task a sinistra; pasti, meteo e
-        mercati a destra."""
+        """Una colonna (barra) o due (allargata, staccata o finestra larga)."""
         if two == self.two_cols:
+            self.balance_expanded_columns(two)
             return
         self.two_cols = two
-        for c in (self.col_a, self.col_b):
+        for c in (self.span, self.col_a, self.col_b):
             while c.count():
                 c.takeAt(0)
-        left = [self.notes, *self.carousels, self.pair_w]
+        if two:  # caroselli larghi sopra; note, calendario e task a sinistra; pasti, meteo, mercati a destra
+            for w in self.carousels:
+                self.span.addWidget(w)
+            left = [self.notes, self.pair_w]
+        else:
+            left = [self.notes, *self.carousels, self.pair_w]
         right = [self.meals, self.weather, self.market]
         for w in left + (right if not two else []):
             self.col_a.addWidget(w)
@@ -4828,41 +4935,66 @@ class Main(QMainWindow):
             for w in right:
                 self.col_b.addWidget(w)
             self.col_b.addStretch(1)
+        self.cols.setStretch(1, 1 if two else 0)  # una colonna: la seconda, vuota, non prende spazio
+        self.span_w.setVisible(two)
+        self.balance_expanded_columns(two)
+
+    def balance_expanded_columns(self, two):
+        """In modalità allargata distribuisce lo spazio extra tra le card della colonna più corta."""
+        layouts = (self.col_a, self.col_b)
+        expanded = self.store.data.get("wide") or self.store.data.get("detached")
+        heights = [layout.sizeHint().height() for layout in layouts]
+        shorter = None
+        if two and expanded:
+            if heights[0] < heights[1]:
+                shorter = layouts[0]
+            elif heights[1] < heights[0]:
+                shorter = layouts[1]
+        for layout in layouts:
+            if not layout.count():
+                continue
+            for i in range(layout.count() - 1):
+                layout.setStretch(i, 1 if layout is shorter else 0)
+            layout.setStretch(layout.count() - 1, 0 if layout is shorter else 1)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        self.arrange_columns(e.size().width() >= self.TWO_COLUMNS_FROM)
+        w = e.size().width()
+        expanded = self.store.data.get("wide") or self.store.data.get("detached")
+        # allargata o staccata: due colonne (se lo schermo non è troppo stretto); altrimenti solo se è molto larga
+        self.arrange_columns(w >= self.TWO_COLUMNS_FROM or (expanded and w >= self.TWO_COLUMNS_EXPANDED))
 
     def window_flags(self):
-        if self.store.data.get("detached"):
-            return Qt.Window  # cornice, titolo e i soliti pulsanti di Windows
         flags = Qt.Window | Qt.FramelessWindowHint | Qt.WindowMinimizeButtonHint
-        if self.store.data.get("on_bottom"):
+        if self.store.data.get("on_bottom") and not self.store.data.get("detached"):
             flags |= Qt.WindowStaysOnBottomHint
         return flags
 
-    def show_in_mode(self):
-        """Mostra la finestra com'è impostata: staccata parte a schermo intero (massimizzata)."""
+    # bordo della finestra a schermo intero, come una grande scheda
+    FRAME = {"glass": "rgba(255,255,255,0.35)", "dark": "#000000", "light": "#D1D1D6"}
+
+    def apply_frame(self):
         if self.store.data.get("detached"):
-            scr = self.target_screen()
-            if scr is not None and QGuiApplication.screenAt(self.geometry().center()) is not scr:
-                g = scr.availableGeometry()  # si massimizza sullo schermo scelto
-                self.showNormal()
-                self.setGeometry(g.adjusted(60, 60, -60, -60))
-            self.showMaximized()
+            theme = self.store.data.get("theme") if self.store.data.get("theme") in self.FRAME else "dark"
+            self.centralWidget().setStyleSheet(
+                f"QWidget#root {{ border:{2 if theme == 'glass' else 6}px solid {self.FRAME[theme]}; }}")
         else:
-            self.showNormal()
-            self.dock_to_screen()
+            self.centralWidget().setStyleSheet("")
+
+    def show_in_mode(self):
+        """Mostra la finestra com'è impostata: agganciata al bordo, o staccata a tutto schermo (senza barra del
+        titolo, taskbar esclusa) sullo schermo scelto."""
+        self.showNormal()
+        self.dock_to_screen()
 
     def sync_window_buttons(self):
         detached = bool(self.store.data.get("detached"))
-        self.wide_btn.setVisible(not detached)  # staccata si ridimensiona come ogni finestra
-        self.mini_btn.setVisible(not detached)  # ci sono già quelli della barra del titolo
-        self.close_btn.setVisible(not detached)
+        self.wide_btn.setVisible(not detached)  # a tutto schermo non serve
+        self.apply_frame()
         self.wide_btn.setToolTip(_("Torna alla larghezza normale") if self.store.data.get("wide")
                                  else _("Allarga la dashboard"))
         self.detach_btn.setToolTip(_("Riaggancia al bordo dello schermo") if detached
-                                   else _("Stacca: usala come una normale finestra a schermo intero"))
+                                   else _("A tutto schermo"))
 
     def set_wide(self, on):
         self.store.data["wide"] = on
@@ -4881,17 +5013,18 @@ class Main(QMainWindow):
         self.setMinimumSize(0, 0)
         self.setMaximumSize(16777215, 16777215)  # toglie la misura fissa della barra
         self.setWindowFlags(self.window_flags())  # nasconde la finestra: va rimostrata
-        if on:
-            self.setMinimumSize(420, 480)
         self.show_in_mode()
 
     def dock_to_screen(self, follow=False):
-        if self.store.data.get("detached"):
-            return  # finestra normale: posizione e misura le decide chi la usa
         scr = self.target_screen(follow)
         if scr is None:
             return
         g = scr.availableGeometry()  # schermo meno la barra delle applicazioni
+        if self.store.data.get("detached"):  # tutto lo schermo
+            self.setMinimumSize(0, 0)
+            self.setGeometry(g)
+            self.setFixedSize(g.size())
+            return
         w = round(g.width() * (WIDE_WIDTH if self.store.data.get("wide") else DOCK_WIDTH))
         x = g.left() if self.store.data.get("side") == "left" else g.right() - w + 1
         self.setMinimumSize(0, 0)
@@ -4920,10 +5053,7 @@ class Main(QMainWindow):
     def set_screen(self, name):
         self.store.data["screen"] = name
         self.store.save()
-        if self.store.data.get("detached"):
-            self.show_in_mode()
-        else:
-            self.dock_to_screen(follow=True)
+        self.dock_to_screen(follow=True)
 
     def set_side(self, side):
         self.store.data["side"] = side
@@ -4972,6 +5102,7 @@ class Main(QMainWindow):
 
     def showEvent(self, e):
         super().showEvent(e)
+        no_window_border(self.winId())
         # la finestra nativa può essere ricreata (es. "sempre sotto"): riapplico la sfocatura
         if self.t["glass"] and not getattr(self, "_blur_retry", False):
             self._apply_blur()
