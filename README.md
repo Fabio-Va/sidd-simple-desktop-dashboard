@@ -1,4 +1,4 @@
-# SiDD · simple-desktop-dashboard
+# SiDD · sidd-simple-desktop-dashboard
 
 A native Windows sidebar dashboard (Python + PySide6) with an Apple-style squircle look.
 It docks to the left or right edge of the screen, 30% of the width and the full height, and keeps your

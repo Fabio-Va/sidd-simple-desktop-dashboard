@@ -1,5 +1,5 @@
 """
-SiDD - simple-desktop-dashboard
+SiDD - sidd-simple-desktop-dashboard
 - Calendario sincronizzato con Google Calendar (indirizzo segreto iCal, solo lettura)
 - Task con scadenza (compaiono anche nel calendario)
 - Sticky notes
@@ -66,7 +66,7 @@ UPDATE_REPO = getattr(_official, "UPDATE_REPO", "")
 # Segnalazioni bug: indirizzo di un modulo Formspree (o simile). L'email di chi le riceve resta sul
 # server del servizio: nel programma e nel traffico c'è solo il codice del modulo.
 BUG_REPORT_URL = getattr(_official, "BUG_REPORT_URL", "")
-PROJECT_REPO = "Fabio-Va/simple-desktop-dashboard"  # progetto originale (pagina delle segnalazioni)
+PROJECT_REPO = "Fabio-Va/sidd-simple-desktop-dashboard"  # progetto originale (pagina delle segnalazioni)
 OLD_APP_NAME = "Dashboard"  # nome precedente: dati e avvio automatico vengono migrati
 IT = QLocale(QLocale.Italian, QLocale.Italy)
 SYSTEM = platform.system()  # "Windows", "Darwin", "Linux"
