@@ -569,6 +569,28 @@ TEXTS = {
         "es": "Doble clic en una comida para cambiarla, clic derecho para lo demás. La compra se recalcula sola.",
         "zh": "双击一餐进行修改，右键查看更多操作。购物清单会自动更新。"},
 
+    # --- cibi da evitare
+    "Cibi da evitare": {"en": "Foods to avoid", "fr": "Aliments à éviter", "es": "Alimentos a evitar",
+                        "zh": "要避免的食物"},
+    "Allergie e cibi che non vuoi nel piano: i pasti che li contengono vengono rifiutati, anche dagli agenti": {
+        "en": "Allergies and foods you don't want in the plan: meals containing them are refused, agents included",
+        "fr": "Allergies et aliments que vous ne voulez pas dans le plan : les repas qui en contiennent sont "
+              "refusés, y compris par les agents",
+        "es": "Alergias y alimentos que no quieres en el plan: las comidas que los contienen se rechazan, "
+              "también por los agentes",
+        "zh": "过敏原和不想出现在计划中的食物：含有这些食物的餐点会被拒绝，包括智能体的操作"},
+    "Separati da virgola:": {"en": "Separated by commas:", "fr": "Séparés par des virgules :",
+                             "es": "Separados por comas:", "zh": "用逗号分隔："},
+    "Nella lista dei cibi da evitare: {foods}. Cambia il piatto o la lista (impostazioni → Pasti).": {
+        "en": "On the foods-to-avoid list: {foods}. Change the dish or the list (settings → Meals).",
+        "fr": "Dans la liste des aliments à éviter : {foods}. Changez le plat ou la liste (réglages → Repas).",
+        "es": "En la lista de alimentos a evitar: {foods}. Cambia el plato o la lista (ajustes → Comidas).",
+        "zh": "在要避免的食物列表中：{foods}。请更换菜品或修改列表（设置 → 餐食）。"},
+    "Pasti già nel piano che li contengono: {meals}.": {
+        "en": "Meals already in the plan that contain them: {meals}.",
+        "fr": "Repas déjà dans le plan qui en contiennent : {meals}.",
+        "es": "Comidas ya en el plan que los contienen: {meals}.", "zh": "计划中已有含这些食物的餐点：{meals}。"},
+
     # --- carosello
     "Carosello": {"en": "Carousel", "fr": "Carrousel", "es": "Carrusel", "zh": "轮播"},
     "Caroselli": {"en": "Carousels", "fr": "Carrousels", "es": "Carruseles", "zh": "轮播"},

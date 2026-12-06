@@ -69,6 +69,14 @@ notes, calendar, tasks, the weather, the markets and your favourite apps one gla
 - Tick what you **already have at home** to take it off the list; **Copy** it to the clipboard or write it into a "Shopping" **note**
 - Hidden until you switch it on (settings → Meals)
 
+- **Foods to avoid** (settings → Meals): allergies and things nobody eats; a meal that contains one is refused, by the app and by agents
+
+### Agents
+- `sidd_api.py` lets an AI agent (or a script) read and change SiDD with plain functions, names in English: `get_plan`, `set_meal`, `set_portion`, `get_shopping_list`, `set_at_home`, `add_person`, `set_avoid_list`, `show_panel`… (`python sidd_api.py list-tools` prints all of them with their parameters)
+- `python sidd_api.py call get_plan '{"day": "mon"}'` — answers are always JSON (`{"ok": true, …}` or `{"ok": false, "error": …}`)
+- Writes are all-or-nothing (temporary file + replace, the previous version stays in `data.bak.json`) and are redone if the file changes meanwhile; SiDD reloads `data.json` by itself, so the change shows at once
+- The same registry is meant to sit behind an MCP server later
+
 ### Weather
 - Current conditions, feels-like temperature, wind, humidity and a **6-day forecast**
 - Search your city in the settings; data from [Open-Meteo](https://open-meteo.com) (free, no API key), refreshed every 30 minutes
@@ -136,9 +144,10 @@ A preset has either a `path` (file, program or link) or a list of `choices`: eac
 | --- | --- |
 | `sidd.py` | the whole app |
 | `meals.py` | meal plan format and the shopping list worked out from it (no Qt) |
+| `sidd_api.py` | the functions agents use to read and change SiDD (no Qt): `python sidd_api.py list-tools` |
 | `media.py` | carousel: photos and videos in a folder and readable movie titles from file names (no Qt) |
 | `brands.py` | brand colours of well-known sites for the app tiles |
-| `tests/` | tests of the shopping list and of the carousel: `python -m unittest discover tests` |
+| `tests/` | tests of the shopping list, the carousel and the agent functions: `python -m unittest discover tests` |
 | `glass.py` | liquid glass panels (specular rim and sheen that follow the pointer) |
 | `i18n.py` | translations |
 | `build.bat` | builds `SiDD.exe` and the shortcuts |

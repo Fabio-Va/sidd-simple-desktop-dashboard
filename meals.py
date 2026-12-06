@@ -14,10 +14,12 @@ In data.json sta tutto sotto la chiave "meals":
   ],
   "batch": [{"name": "lenticchie secche", "qty": 300, "unit": "g", "aisle": "dispensa"}],
   "packs": {"riso": {"size": 1000, "unit": "g"}},   # confezioni: la spesa arrotonda per eccesso
-  "home": ["olio extravergine"]                       # "già in casa": fuori dalla spesa
+  "home": ["olio extravergine"],                      # "già in casa": fuori dalla spesa
+  "avoid": ["ceci", "uova sode"]                      # cibi da non proporre: i pasti che li contengono si rifiutano
 }
 """
 import math
+import re
 
 SLOTS = ["colazione", "pranzo", "spuntino", "cena"]
 AISLES = ["verdura", "frutta", "carne_pesce", "frigo", "dispensa", "surgelati", "altro"]
@@ -87,7 +89,7 @@ def dish_icon(meal):
 
 
 def empty():
-    return {"people": [{"id": "a", "name": "Io"}], "plan": [], "batch": [], "packs": {}, "home": []}
+    return {"people": [{"id": "a", "name": "Io"}], "plan": [], "batch": [], "packs": {}, "home": [], "avoid": []}
 
 
 def normalize(data):
@@ -114,7 +116,20 @@ def normalize(data):
                     for k, v in (packs.items() if isinstance(packs, dict) else [])
                     if isinstance(v, dict) and _num(v.get("size")) > 0}
     out["home"] = sorted({key(h) for h in m.get("home", []) if isinstance(h, str) and h.strip()})
+    out["avoid"] = sorted({key(h) for h in m.get("avoid", []) if isinstance(h, str) and h.strip()})
     return out
+
+
+def violates_avoid(meal, avoid):
+    """Voci della lista «da evitare» (allergie, cibi che non si mangiano) presenti nel pasto, nel nome del
+    piatto o in un ingrediente, come parole intere: «ceci» c'è in «ceci lessati» ma «uova» non in «uovo»."""
+    texts = [key(meal.get("dish", ""))] + [key(i.get("name", "")) for i in meal.get("ingredients", [])]
+    found = []
+    for a in avoid:
+        pat = re.compile(r"(?<!\w)" + re.escape(key(a)) + r"(?!\w)")
+        if a and any(pat.search(t) for t in texts) and a not in found:
+            found.append(a)
+    return found
 
 
 def _num(x):

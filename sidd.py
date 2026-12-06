@@ -2932,9 +2932,9 @@ class MealDialog(QDialog):
     """Modifica di un pasto (piatto, giorni, ingredienti con le porzioni di ognuno) oppure, con
     batch=True, delle preparazioni del weekend (solo ingredienti con una quantità totale)."""
 
-    def __init__(self, parent, people, meal=None, batch=None):
+    def __init__(self, parent, people, meal=None, batch=None, avoid=()):
         super().__init__(parent)
-        self.people, self.batch_mode = people, batch is not None
+        self.people, self.batch_mode, self.avoid = people, batch is not None, list(avoid)
         self.setWindowTitle(_("Preparazioni del weekend") if self.batch_mode else _("Pasto"))
         self.setMinimumWidth(560)
         lay = QVBoxLayout(self)
@@ -3071,6 +3071,13 @@ class MealDialog(QDialog):
     def accept(self):
         if not self.batch_mode and not any(cb.isChecked() for cb in self.day_cbs):
             QMessageBox.information(self, APP_NAME, _("Scegli almeno un giorno."))
+            return
+        meal = {"ingredients": self.ingredients()} if self.batch_mode else self.result_meal()
+        hit = meals.violates_avoid(meal, self.avoid)
+        if hit:  # la stessa regola che applicano gli agenti (sidd_api.set_meal)
+            QMessageBox.warning(self, APP_NAME, _("Nella lista dei cibi da evitare: {foods}. "
+                                                  "Cambia il piatto o la lista (impostazioni → Pasti).",
+                                                  foods=", ".join(hit)))
             return
         super().accept()
 
@@ -3270,7 +3277,7 @@ class MealsPanel(Panel):
         if mid and not meal:
             return
         new = None if meal else {"days": [self.day], "slot": "pranzo", "dish": "", "free": False, "ingredients": []}
-        dlg = MealDialog(self, self.m["people"], meal or new)
+        dlg = MealDialog(self, self.m["people"], meal or new, avoid=self.m.get("avoid", []))
         if dlg.exec() != QDialog.Accepted:
             return
         res = dlg.result_meal()
@@ -3281,7 +3288,7 @@ class MealsPanel(Panel):
         self.commit()
 
     def edit_batch(self):
-        dlg = MealDialog(self, self.m["people"], batch=self.m["batch"])
+        dlg = MealDialog(self, self.m["people"], batch=self.m["batch"], avoid=self.m.get("avoid", []))
         if dlg.exec() == QDialog.Accepted:
             self.m["batch"] = dlg.ingredients()
             self.commit()
@@ -4106,6 +4113,15 @@ class SettingsPanel(Panel):
         row.addWidget(self.people_label, 1)
         row.addWidget(small_button(_("Cambia…"), _("Chi mangia: ognuno ha le sue porzioni"), self.edit_people))
         self.lay.addLayout(row)
+        self.section(_("Cibi da evitare"))
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self.avoid_label = label("", wrap=True)
+        row.addWidget(self.avoid_label, 1)
+        row.addWidget(small_button(_("Cambia…"), _("Allergie e cibi che non vuoi nel piano: i pasti che li "
+                                                   "contengono vengono rifiutati, anche dagli agenti"),
+                                   self.edit_avoid))
+        self.lay.addLayout(row)
         self.section(_("Piano"))
         row = QHBoxLayout()
         row.setSpacing(6)
@@ -4311,6 +4327,19 @@ class SettingsPanel(Panel):
             self.main.meals.set_people([n.strip() for n in names.split(",") if n.strip()])
             self.sync()
 
+    def edit_avoid(self):
+        m = self.main.store.data["meals"]
+        text, ok = QInputDialog.getText(self, _("Cibi da evitare"), _("Separati da virgola:"),
+                                        text=", ".join(m.get("avoid", [])))
+        if ok:
+            m["avoid"] = sorted({meals.key(x) for x in text.split(",") if x.strip()})
+            self.main.meals.commit()
+            self.sync()
+            clash = [x["dish"] or "?" for x in m["plan"] if meals.violates_avoid(x, m["avoid"])]
+            if clash:  # i pasti già nel piano non si toccano da soli: si avvisa
+                QMessageBox.information(self, APP_NAME, _("Pasti già nel piano che li contengono: {meals}.",
+                                                          meals=", ".join(clash)))
+
     def clear_meals(self):
         if QMessageBox.question(self, APP_NAME, _("Togliere tutti i pasti dal piano?")) == QMessageBox.Yes:
             self.main.store.data["meals"]["plan"] = []
@@ -4368,6 +4397,7 @@ class SettingsPanel(Panel):
                 cb.blockSignals(False)
         people = d.get("meals", {}).get("people") or meals.empty()["people"]
         self.people_label.setText(", ".join(p["name"] for p in people))
+        self.avoid_label.setText(", ".join(d.get("meals", {}).get("avoid", [])) or _("Nessuno"))
         if self.wiki_cb.isChecked() != bool(d["carousel"].get("wiki")):
             self.wiki_cb.blockSignals(True)
             self.wiki_cb.setChecked(bool(d["carousel"].get("wiki")))

@@ -1,0 +1,234 @@
+"""Prove di sidd_api (le funzioni per gli agenti): python -m unittest discover tests"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+import meals  # noqa: E402
+import sidd_api as api  # noqa: E402
+
+PEOPLE = [{"id": "a", "name": "Io"}, {"id": "b", "name": "Mamma"}]
+
+
+def plan():
+    return {"people": PEOPLE, "batch": [], "packs": {"riso": {"size": 1000, "unit": "g"}}, "home": [],
+            "plan": [{"id": "m1", "days": [0, 1], "slot": "pranzo", "dish": "Riso", "free": False,
+                      "ingredients": [{"name": "riso", "qty": {"a": 100, "b": 70}, "unit": "g", "aisle": "dispensa"}]}]}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "data.json"
+        self.write({"notes": [{"id": "n1", "text": "x", "color": "giallo"}], "hidden": ["meals"], "meals": plan()})
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, d):
+        self.path.write_text(json.dumps(d), encoding="utf-8")
+
+    def read(self):
+        return json.loads(self.path.read_text(encoding="utf-8"))
+
+    def call(self, tool, **args):
+        return api.call(tool, args, self.path)
+
+    def fails(self, tool, text, **args):
+        with self.assertRaises(api.ApiError) as cm:
+            self.call(tool, **args)
+        self.assertIn(text, str(cm.exception))
+
+
+class Meals(Base):
+    def test_get_plan(self):
+        r = self.call("get_plan")
+        self.assertEqual(r["meals"][0]["days"], ["mon", "tue"])
+        self.assertEqual(r["meals"][0]["slot"], "lunch")
+        self.assertEqual(r["meals"][0]["ingredients"][0]["qty"], {"Io": 100.0, "Mamma": 70.0})
+        self.assertEqual(self.call("get_plan", day="wed")["meals"], [])
+        self.assertEqual(len(self.call("get_plan", day="lun")["meals"]), 1)
+
+    def test_set_meal_adds_and_recalculates(self):
+        r = self.call("set_meal", meal={"days": ["wed"], "slot": "dinner", "dish": "Pollo", "ingredients": [
+            {"name": "pollo", "qty": {"Io": 150, "Mamma": 100}, "aisle": "meat_fish"}]})
+        self.assertFalse(r["replaced"])
+        self.assertEqual(r["shopping_items"], 2)
+        saved = self.read()["meals"]
+        self.assertEqual(len(saved["plan"]), 2)
+        pollo = next(x for x in saved["plan"] if x["dish"] == "Pollo")
+        self.assertEqual(pollo["slot"], "cena")
+        self.assertEqual(pollo["ingredients"][0]["qty"], {"a": 150.0, "b": 100.0})
+        self.assertEqual(pollo["ingredients"][0]["aisle"], "carne_pesce")
+
+    def test_set_meal_replaces_same_id(self):
+        r = self.call("set_meal", meal={"id": "m1", "days": ["mon"], "slot": "lunch", "dish": "Gnocchi",
+                                        "ingredients": [{"name": "gnocchi", "qty": {"Io": 200}}]})
+        self.assertTrue(r["replaced"])
+        plan_ = self.read()["meals"]["plan"]
+        self.assertEqual([x["dish"] for x in plan_], ["Gnocchi"])
+
+    def test_invalid_meal_changes_nothing(self):
+        before = self.path.read_text(encoding="utf-8")
+        self.fails("set_meal", "Invalid slot", meal={"days": ["mon"], "slot": "brunch", "ingredients": []})
+        self.fails("set_meal", "Unknown person", meal={"days": ["mon"], "slot": "lunch", "ingredients": [
+            {"name": "pane", "qty": {"Zio": 50}}]})
+        self.fails("set_meal", "invalid unit", meal={"days": ["mon"], "slot": "lunch", "ingredients": [
+            {"name": "pane", "qty": {"Io": 50}, "unit": "kg"}]})
+        self.assertEqual(self.path.read_text(encoding="utf-8"), before)
+
+    def test_avoid_list_refuses(self):
+        self.call("set_avoid_list", items=["Ceci", "uova sode"])
+        self.assertEqual(self.call("get_avoid_list")["avoid"], ["ceci", "uova sode"])
+        self.fails("set_meal", "avoid list", meal={"days": ["tue"], "slot": "dinner", "dish": "Zuppa", "ingredients": [
+            {"name": "ceci lessati", "qty": {"Io": 100}}]})
+        self.fails("set_meal", "avoid list", meal={"days": ["tue"], "slot": "dinner", "dish": "Insalata di uova sode",
+                                                   "ingredients": []})
+        ok = self.call("set_meal", meal={"days": ["tue"], "slot": "dinner", "dish": "Frittata", "ingredients": [
+            {"name": "uova", "qty": {"Io": 100}}]})
+        self.assertFalse(ok["replaced"])  # «uova» non è «uova sode»
+        self.assertEqual(len(self.read()["meals"]["plan"]), 2)
+
+    def test_set_avoid_reports_conflicts(self):
+        r = self.call("set_avoid_list", items=["riso"])
+        self.assertEqual(r["conflicting_meals"][0]["id"], "m1")
+        self.fails("set_batch", "avoid list", items=[{"name": "riso integrale", "qty": 300}])
+
+    def test_set_portion(self):
+        r = self.call("set_portion", person="Io", ingredient="Riso", value="-20")
+        self.assertEqual(r["changed"][0]["was"], 100.0)
+        self.assertEqual(r["changed"][0]["now"], 80.0)
+        self.call("set_portion", person="mamma", ingredient="riso", value=50, scope="meal:m1")
+        qty = self.read()["meals"]["plan"][0]["ingredients"][0]["qty"]
+        self.assertEqual(qty, {"a": 80.0, "b": 50.0})
+        self.call("set_portion", person="Io", ingredient="riso", value="-500")
+        self.assertEqual(self.read()["meals"]["plan"][0]["ingredients"][0]["qty"]["a"], 0.0)  # mai sotto zero
+        self.fails("set_portion", "No ingredient", person="Io", ingredient="tartufo", value=1)
+        self.fails("set_portion", "No meal with id", person="Io", ingredient="riso", value=1, scope="meal:zzz")
+        self.fails("set_portion", "Unknown person", person="Zio", ingredient="riso", value=1)
+
+    def test_shopping_list(self):
+        r = self.call("get_shopping_list")
+        item = r["groups"][0]["items"][0]
+        self.assertEqual((r["groups"][0]["aisle"], item["name"], item["qty"]), ("pantry", "riso", 340.0))
+        self.assertEqual(item["packs"], 1)
+        self.assertIn("pack of 1 kg", item["text"])
+        self.call("set_at_home", ingredient="Riso", on=True)
+        self.assertTrue(self.call("get_shopping_list")["groups"][0]["items"][0]["at_home"])
+        self.assertEqual(self.call("get_shopping_list")["text"], "")
+        self.call("set_at_home", ingredient="riso", on=False)
+        self.assertIn("riso", self.call("get_shopping_list")["text"])
+
+    def test_batch_counted_once(self):
+        self.call("set_batch", items=[{"name": "lenticchie secche", "qty": 300, "aisle": "pantry"}])
+        self.call("set_meal", meal={"days": ["mon", "wed"], "slot": "dinner", "dish": "Lenticchie", "ingredients": [
+            {"name": "lenticchie cotte", "qty": {"Io": 150, "Mamma": 100}, "batch": True}]})
+        names = [i["name"] for g in self.call("get_shopping_list")["groups"] for i in g["items"]]
+        self.assertIn("lenticchie secche", names)
+        self.assertNotIn("lenticchie cotte", names)
+
+    def test_people(self):
+        r = self.call("add_person", name="Ospite", like="Io", factor=0.5)
+        guest = next(p for p in r["people"] if p["name"] == "Ospite")["id"]
+        self.assertEqual(self.read()["meals"]["plan"][0]["ingredients"][0]["qty"][guest], 50.0)
+        self.fails("add_person", "already", name="ospite")
+        self.call("rename_person", person="Ospite", name="Zia")
+        self.call("remove_person", person="Zia")
+        self.assertNotIn(guest, self.read()["meals"]["plan"][0]["ingredients"][0]["qty"])
+        self.call("remove_person", person="Mamma")
+        self.fails("remove_person", "only person", person="Io")
+
+    def test_delete_meal(self):
+        self.fails("delete_meal", "No meal with id", id="zzz")
+        self.assertEqual(self.call("delete_meal", id="m1")["shopping_items"], 0)
+        self.assertEqual(self.read()["meals"]["plan"], [])
+
+
+class Core(Base):
+    def test_other_data_untouched_and_backup(self):
+        self.call("set_at_home", ingredient="olio", on=True)
+        d = self.read()
+        self.assertEqual(d["notes"][0]["text"], "x")
+        self.assertTrue(self.path.with_suffix(".bak.json").exists())
+        self.assertEqual(json.loads(self.path.with_suffix(".bak.json").read_text(encoding="utf-8"))["meals"]["home"], [])
+
+    def test_unreadable_file_is_left_alone(self):
+        self.path.write_text("{ not json", encoding="utf-8")
+        self.fails("set_at_home", "Cannot read", ingredient="olio", on=True)
+        self.assertEqual(self.path.read_text(encoding="utf-8"), "{ not json")
+
+    def test_conflicting_write_is_redone(self):
+        calls = []
+        real = api.TOOLS["set_at_home"]["fn"]
+
+        def sneaky(data, **kw):  # SiDD (o altri) cambia il file mentre la modifica è in preparazione
+            if not calls:
+                calls.append(1)
+                d = self.read()
+                d["notes"].append({"id": "n2", "text": "nuova", "color": "rosa"})
+                self.write(d)
+                os.utime(self.path, ns=(0, self.path.stat().st_mtime_ns + 5_000_000))
+            return real(data, **kw)
+        api.TOOLS["set_at_home"]["fn"] = sneaky
+        try:
+            self.call("set_at_home", ingredient="olio", on=True)
+        finally:
+            api.TOOLS["set_at_home"]["fn"] = real
+        d = self.read()
+        self.assertEqual([n["id"] for n in d["notes"]], ["n1", "n2"])  # la modifica altrui non si perde
+        self.assertEqual(d["meals"]["home"], ["olio"])
+
+    def test_panels(self):
+        self.call("show_panel", panel="meals")
+        self.assertNotIn("meals", self.read()["hidden"])
+        self.call("hide_panel", panel="notes")
+        self.assertIn("notes", self.read()["hidden"])
+        self.fails("show_panel", "Unknown panel", panel="nope")
+
+    def test_parameter_checks(self):
+        self.fails("get_plan", "unknown parameters", colour="red")
+        self.fails("delete_meal", "missing parameters")
+        self.fails("nope", "Unknown tool")
+
+    def test_registry_schemas(self):
+        for t in api.describe_tools():
+            self.assertTrue(t["description"], t["name"])
+            self.assertEqual(t["inputSchema"]["type"], "object")
+            for r in t["inputSchema"]["required"]:
+                self.assertIn(r, t["inputSchema"]["properties"], t["name"])
+
+    def test_cli(self):
+        env = dict(os.environ, SIDD_DATA=str(self.path), PYTHONIOENCODING="utf-8")
+        run = lambda *a: subprocess.run([sys.executable, str(ROOT / "sidd_api.py"), *a], capture_output=True,
+                                        text=True, encoding="utf-8", env=env)
+        r = run("call", "get_plan", '{"day": "mon"}')
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(json.loads(r.stdout)["meals"][0]["dish"], "Riso")
+        r = run("call", "delete_meal", '{"id": "zzz"}')
+        self.assertEqual(r.returncode, 1)
+        self.assertFalse(json.loads(r.stdout)["ok"])
+        r = run("call", "get_plan", "{ rotto")
+        self.assertEqual(r.returncode, 1)
+        names = [t["name"] for t in json.loads(run("list-tools").stdout)["tools"]]
+        self.assertIn("set_portion", names)
+
+
+class Avoid(unittest.TestCase):
+    def test_violates_avoid(self):
+        meal = {"dish": "Zuppa", "ingredients": [{"name": "Ceci lessati"}, {"name": "uovo"}]}
+        self.assertEqual(meals.violates_avoid(meal, ["ceci"]), ["ceci"])
+        self.assertEqual(meals.violates_avoid(meal, ["uova"]), [])
+        self.assertEqual(meals.violates_avoid(meal, ["lessat"]), [])  # parole intere
+        self.assertEqual(meals.violates_avoid(meal, []), [])
+
+    def test_normalize_keeps_avoid(self):
+        self.assertEqual(meals.normalize({"avoid": ["Ceci", " ", "uova  sode"]})["avoid"], ["ceci", "uova sode"])
+
+
+if __name__ == "__main__":
+    unittest.main()
