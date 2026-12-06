@@ -50,7 +50,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QFrame, QLabe
                                QPlainTextEdit, QScrollArea, QMenu, QFileDialog, QInputDialog,
                                QMessageBox, QFileIconProvider, QSizePolicy, QToolTip, QTabBar, QKeySequenceEdit, QDialog,
                                QDialogButtonBox, QStackedLayout, QTableWidget, QTableWidgetItem, QHeaderView,
-                               QComboBox, QLayout)
+                               QComboBox, QLayout, QGraphicsOpacityEffect)
 
 import meals
 import media
@@ -489,11 +489,11 @@ class Store:
                 "on_bottom": False, "side": "right", "theme": "dark", "hidden": ["meals", "carousel"],
                 "presets": {}, "music": "", "ai": "", "collapsed": [], "lang": "it", "markets": ["spx"],
                 "custom_markets": [], "weather_loc": None, "hotkey": "Ctrl+Alt+D", "market_labels": "name",
-                "wide": False, "detached": False, "screen": ""}
+                "wide": False, "detached": False, "screen": "", "order": {}}
     # impostazioni (ripristinabili); il resto sono i tuoi contenuti: note, task, app, calendari,
     # località del meteo e titoli personalizzati
     SETTINGS = ("on_bottom", "side", "theme", "hidden", "presets", "music", "ai", "collapsed", "lang", "markets",
-                "hotkey", "market_labels", "wide", "detached", "screen")
+                "hotkey", "market_labels", "wide", "detached", "screen", "order")
 
     def __init__(self):
         base = QStandardPaths.writableLocation(QStandardPaths.AppDataLocation)
@@ -4751,6 +4751,11 @@ class Main(QMainWindow):
             w.collapsedChanged.connect(self.align_pair)
         self.align_pair()
         self.arrange_columns(False)
+        self._press = self._drag = None  # trascinamento dei pannelli dal loro titolo
+        self._drag_timer = QTimer(self, interval=30)
+        self._drag_timer.timeout.connect(lambda: self.drag_move(QCursor.pos()))
+        for w in (self.notes, *self.carousels, self.calp, self.tasksp, self.meals, self.weather, self.market):
+            w.installEventFilter(self)
 
         self.tick()
         t1 = QTimer(self, interval=15_000); t1.timeout.connect(self.tick); t1.start()
@@ -5067,23 +5072,176 @@ class Main(QMainWindow):
         for c in (self.span, self.col_a, self.col_b):
             while c.count():
                 c.takeAt(0)
-        if two:  # caroselli larghi sopra; note, calendario e task a sinistra; pasti, meteo, mercati a destra
-            for w in self.carousels:
-                self.span.addWidget(w)
-            left = [self.notes, self.pair_w]
+        units, order = self.units(), self.orders()
+        if two:  # caroselli larghi sopra, poi due colonne (l'ordine è quello scelto trascinando i pannelli)
+            for k in order["span"]:
+                self.span.addWidget(units[k])
+            first, second = order["a"], order["b"]
         else:
-            left = [self.notes, *self.carousels, self.pair_w]
-        right = [self.meals, self.weather, self.market]
-        for w in left + (right if not two else []):
-            self.col_a.addWidget(w)
+            first, second = order["one"], []
+        for k in first:
+            self.col_a.addWidget(units[k])
         self.col_a.addStretch(1)
         if two:
-            for w in right:
-                self.col_b.addWidget(w)
+            for k in second:
+                self.col_b.addWidget(units[k])
             self.col_b.addStretch(1)
         self.cols.setStretch(1, 1 if two else 0)  # una colonna: la seconda, vuota, non prende spazio
         self.span_w.setVisible(two)
         self.balance_expanded_columns(two)
+
+    # ---- ordine dei pannelli, scelto trascinandoli dal titolo
+    def units(self):
+        """I blocchi che si spostano: ogni pannello, ogni carosello e la coppia calendario | task."""
+        u = {"notes": self.notes, "pair": self.pair_w, "meals": self.meals, "weather": self.weather,
+             "market": self.market}
+        for c in self.carousels:
+            u["c:" + c.pid] = c
+        return u
+
+    def orders(self):
+        """Ordine in una colonna ("one") e a due colonne ("span" sopra, poi "a" e "b"): quello salvato, con
+        in coda i blocchi nuovi (un carosello aggiunto) e senza quelli che non ci sono più."""
+        units = self.units()
+        cars = ["c:" + c.pid for c in self.carousels]
+        saved = self.store.data.get("order")
+        saved = saved if isinstance(saved, dict) else {}
+
+        def pick(name, allowed, seen):
+            got = saved.get(name)
+            out = []
+            for k in got if isinstance(got, list) else []:
+                if k in allowed and k not in seen and k not in out:
+                    out.append(k)
+            return out
+
+        singles = ["notes", "pair", "meals", "weather", "market"]
+        one = pick("one", set(cars + singles), set())
+        one += [k for k in ["notes", *cars, "pair", "meals", "weather", "market"] if k not in one]
+        span = pick("span", set(cars), set())
+        span += [k for k in cars if k not in span]
+        a = pick("a", set(singles), set())
+        b = pick("b", set(singles), set(a))
+        a += [k for k in ["notes", "pair"] if k not in a and k not in b]
+        b += [k for k in ["meals", "weather", "market"] if k not in a and k not in b]
+        return {"one": [k for k in one if k in units], "span": span, "a": a, "b": b}
+
+    def drag_unit(self, panel):
+        """Il blocco a cui appartiene un pannello (calendario e task si spostano insieme)."""
+        if panel in (self.calp, self.tasksp):
+            return "pair"
+        return next((k for k, w in self.units().items() if w is panel), None)
+
+    def drag_event(self, panel, ev):
+        t = ev.type()
+        if t == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton:
+            pos = ev.position().toPoint()
+            if pos.y() <= panel.head.geometry().bottom() + 4 and not self.settings_open():
+                self._press = (panel, ev.globalPosition().toPoint())
+                return True  # lo prendo io, così ricevo anche i movimenti
+        elif t == QEvent.MouseMove and self._press and self._press[0] is panel:
+            g = ev.globalPosition().toPoint()
+            if self._drag is None and (g - self._press[1]).manhattanLength() > 10:
+                self.drag_start(self.drag_unit(panel))
+            if self._drag is not None:
+                self.drag_move(g)
+            return True
+        elif t == QEvent.MouseButtonRelease and self._press and self._press[0] is panel:
+            self._press = None
+            if self._drag is not None:
+                self.drag_end()
+            return True
+        return False
+
+    def settings_open(self):
+        return self.stack.currentWidget() is self.overlay
+
+    def drag_start(self, key):
+        if key is None:
+            return
+        w = self.units()[key]
+        pm = w.grab().scaledToWidth(max(120, int(w.width() * 0.6)), Qt.SmoothTransformation)
+        ghost = QLabel(self)
+        ghost.setPixmap(pm)
+        ghost.setAttribute(Qt.WA_TransparentForMouseEvents)
+        eff = QGraphicsOpacityEffect(ghost)
+        eff.setOpacity(0.7)
+        ghost.setGraphicsEffect(eff)
+        ghost.resize(pm.size() / pm.devicePixelRatio())
+        ghost.show()
+        mark = QFrame(self.scroll.widget())
+        mark.setStyleSheet(f"background:{T['accent']}; border-radius:2px;")
+        mark.setAttribute(Qt.WA_TransparentForMouseEvents)
+        mark.show()
+        QApplication.setOverrideCursor(Qt.ClosedHandCursor)
+        self._drag = {"key": key, "ghost": ghost, "mark": mark, "target": None}
+        self._drag_timer.start()
+
+    def drag_target(self, gpos):
+        """Dove cadrebbe il blocco: (lista, blocco davanti a cui va oppure None = in fondo, rettangolo)."""
+        key, units, order = self._drag["key"], self.units(), self.orders()
+        content = self.scroll.widget()
+        p = content.mapFromGlobal(gpos)
+        two = bool(self.two_cols)
+        if two and key.startswith("c:"):
+            name, area = "span", self.span_w.geometry()
+        elif two:
+            name = "a" if p.x() < content.width() / 2 else "b"
+            area = (self.col_a if name == "a" else self.col_b).geometry()
+        else:
+            name, area = "one", self.col_a.geometry()
+        shown = [k for k in order[name] if k != key and units[k].isVisibleTo(self)]
+        before = None
+        for k in shown:
+            w = units[k]
+            if p.y() < w.mapTo(content, QPoint(0, 0)).y() + w.height() / 2:
+                before = k
+                break
+        if before is not None:
+            y = units[before].mapTo(content, QPoint(0, 0)).y() - 7
+        elif shown:
+            last = units[shown[-1]]
+            y = last.mapTo(content, QPoint(0, 0)).y() + last.height() + 4
+        else:
+            y = area.top()
+        return name, before, QRect(area.left(), y, max(40, area.width()), 4)
+
+    def drag_move(self, gpos):
+        d = self._drag
+        if d is None:
+            return
+        d["ghost"].move(self.mapFromGlobal(gpos) - QPoint(d["ghost"].width() // 2, 14))
+        name, before, rect = self.drag_target(gpos)
+        d["target"] = (name, before)
+        d["mark"].setGeometry(rect)
+        vp = self.scroll.viewport()
+        y = vp.mapFromGlobal(gpos).y()
+        bar = self.scroll.verticalScrollBar()
+        if y < 40:
+            bar.setValue(bar.value() - 16)
+        elif y > vp.height() - 40:
+            bar.setValue(bar.value() + 16)
+
+    def drag_end(self):
+        d, self._drag = self._drag, None
+        self._drag_timer.stop()
+        QApplication.restoreOverrideCursor()
+        d["ghost"].deleteLater()
+        d["mark"].deleteLater()
+        if not d["target"]:
+            return
+        name, before = d["target"]
+        order = self.orders()
+        for g in (("one",) if name == "one" else ("span", "a", "b")):
+            if d["key"] in order[g]:
+                order[g].remove(d["key"])
+        lst = order[name]
+        lst.insert(lst.index(before) if before in lst else len(lst), d["key"])
+        self.store.data["order"] = order
+        self.store.save()
+        two = bool(self.two_cols)
+        self.two_cols = None  # rimette i blocchi nell'ordine nuovo
+        self.arrange_columns(two)
 
     def balance_expanded_columns(self, two):
         """A due colonne le card della colonna più corta si allungano, dividendosi lo spazio, finché le due
@@ -5124,6 +5282,8 @@ class Main(QMainWindow):
     def eventFilter(self, obj, ev):
         if ev.type() == QEvent.LayoutRequest and obj is self.scroll.widget():
             self._balance_timer.start()  # una sola volta, dopo che le misure si sono assestate
+        elif isinstance(obj, Panel) and getattr(self, "_drag_timer", None) is not None:
+            return self.drag_event(obj, ev)
         return False
 
     def resizeEvent(self, e):

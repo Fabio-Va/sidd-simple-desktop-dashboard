@@ -16,6 +16,7 @@ notes, calendar, tasks, the weather, the markets and your favourite apps one gla
   - cards are glass panes with a **dynamic specular rim** and a soft sheen that follow the mouse pointer
   - a brighter top and a thin shadow on the bottom edge give the panes thickness
 - Every card can be **collapsed** with its chevron, or **hidden** from the settings; the state is remembered
+- **Drag a card by its title** to put it where you want, in the single column or, when widened, in either of the two columns (carousels stay in the wide row on top, in any order); the order is remembered and "Restore settings" resets it. Calendar and Tasks move together
 - Optional "stay on the desktop, below other windows" mode
 - Starts with Windows (optional), minimizes with the – button and closes with ✕
 - **↔ Widen**: the sidebar grows to half the screen and the panels sit in **two columns** (carousels full width on top); press it again to go back to 30%
