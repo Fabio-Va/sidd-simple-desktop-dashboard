@@ -39,10 +39,10 @@ class Base(unittest.TestCase):
     def call(self, tool, **args):
         return api.call(tool, args, self.path)
 
-    def fails(self, tool, text, **args):
+    def fails(self, tool, message, **args):
         with self.assertRaises(api.ApiError) as cm:
             self.call(tool, **args)
-        self.assertIn(text, str(cm.exception))
+        self.assertIn(message, str(cm.exception))
 
 
 class Meals(Base):
@@ -228,6 +228,81 @@ class Avoid(unittest.TestCase):
 
     def test_normalize_keeps_avoid(self):
         self.assertEqual(meals.normalize({"avoid": ["Ceci", " ", "uova  sode"]})["avoid"], ["ceci", "uova sode"])
+
+
+class Notes(Base):
+    def test_list_and_find(self):
+        self.call("add_note", text="Spesa: latte")
+        r = self.call("list_notes")
+        self.assertEqual([n["text"] for n in r["notes"]], ["Spesa: latte", "x"])
+        self.assertEqual([n["pos"] for n in r["notes"]], [1, 2])
+        self.assertEqual([n["text"] for n in self.call("find_notes", query="LATTE")["notes"]], ["Spesa: latte"])
+
+    def test_add_color_and_position(self):
+        r = self.call("add_note", text="b", color="blue", position=2)
+        self.assertEqual((r["note"]["pos"], r["note"]["color"]), (2, "blue"))
+        self.assertEqual(self.read()["notes"][1]["color"], "azzurro")  # SiDD usa i nomi italiani
+        self.assertEqual(self.call("add_note", text="c", color="rosa")["note"]["color"], "pink")
+        self.fails("add_note", "Unknown color", text="d", color="purple")
+        self.fails("add_note", "empty", text="  ")
+
+    def test_default_color_differs_from_first(self):
+        for _ in range(20):
+            first = self.read()["notes"][0]["color"]
+            self.call("add_note", text="n")
+            self.assertNotEqual(self.read()["notes"][0]["color"], first)
+
+    def test_update_append_color_move_delete(self):
+        self.assertEqual(self.call("update_note", id="n1", text="nuovo")["before"], "x")
+        self.call("append_to_note", id="n1", text="riga 2")
+        self.assertEqual(self.read()["notes"][0]["text"], "nuovo\nriga 2")
+        self.call("set_note_color", id="n1", color="mint")
+        self.assertEqual(self.read()["notes"][0]["color"], "menta")
+        b = self.call("add_note", text="b")["note"]["id"]
+        self.assertEqual(self.call("move_note", id="n1", position=1)["note"]["pos"], 1)
+        self.assertEqual(self.call("move_note", id=b, position=99)["note"]["pos"], 2)
+        gone = self.call("delete_note", id="n1")["deleted"]
+        self.assertEqual(gone["text"], "nuovo\nriga 2")
+        self.assertEqual([n["id"] for n in self.read()["notes"]], [b])
+
+    def test_append_to_empty_note_and_unknown_id(self):
+        self.call("update_note", id="n1", text="")
+        self.call("append_to_note", id="n1", text="solo")
+        self.assertEqual(self.read()["notes"][0]["text"], "solo")
+        self.fails("delete_note", "No note", id="nope")
+        self.assertEqual(len(self.read()["notes"]), 1)
+
+
+class Tasks(Base):
+    def test_add_list_order(self):
+        self.call("add_task", text="senza data")
+        self.call("add_task", text="tardi", due="2026-12-20")
+        self.call("add_task", text="presto", due="2026-12-10")
+        r = self.call("list_tasks")["tasks"]
+        self.assertEqual([t["text"] for t in r], ["presto", "tardi", "senza data"])
+        self.assertIsNone(r[2]["due"])
+        self.assertEqual(self.read()["tasks"][0], {**self.read()["tasks"][0], "due": "", "done": False})
+
+    def test_complete_update_delete_clear(self):
+        a = self.call("add_task", text="a")["task"]["id"]
+        b = self.call("add_task", text="b", due="2026-12-10")["task"]["id"]
+        self.assertTrue(self.call("complete_task", id=a)["task"]["done"])
+        self.assertEqual([t["id"] for t in self.call("list_tasks", include_done=False)["tasks"]], [b])
+        self.assertFalse(self.call("complete_task", id=a, done=False)["task"]["done"])
+        t = self.call("update_task", id=b, text="bb", due="")["task"]
+        self.assertEqual((t["text"], t["due"]), ("bb", None))
+        self.fails("update_task", "text and/or due", id=b)
+        self.call("complete_task", id=a)
+        self.assertEqual([t["text"] for t in self.call("clear_completed")["removed"]], ["a"])
+        self.assertEqual([t["id"] for t in self.read()["tasks"]], [b])
+        self.assertEqual(self.call("delete_task", id=b)["deleted"]["text"], "bb")
+        self.assertEqual(self.read()["tasks"], [])
+
+    def test_validation(self):
+        self.fails("add_task", "Invalid due date", text="x", due="domani")
+        self.fails("add_task", "does not exist", text="x", due="2026-02-31")
+        self.fails("add_task", "empty", text=" ")
+        self.fails("complete_task", "No task", id="zz")
 
 
 if __name__ == "__main__":

@@ -14,6 +14,8 @@ Variabile SIDD_DATA = percorso di un data.json di prova.
 """
 import json
 import os
+import random
+import re
 import shutil
 import sys
 import uuid
@@ -429,6 +431,217 @@ def set_avoid_list(data, items):
                  if (hit := meals.violates_avoid(x, m["avoid"]))]
     put_meals(data, m)
     return {"ok": True, "avoid": m["avoid"], "conflicting_meals": conflicts}
+
+
+# ---------------------------------------------------------------- Note
+# SiDD salva i colori con il nome italiano; qui si accettano anche quelli inglesi.
+NOTE_COLORS = {"giallo": "yellow", "rosa": "pink", "menta": "mint", "azzurro": "blue"}
+COLOR_ALIASES = {**{k: k for k in NOTE_COLORS}, **{v: k for k, v in NOTE_COLORS.items()},
+                 "green": "menta", "red": "rosa", "orange": "giallo"}
+COLOR_ENUM = sorted(COLOR_ALIASES)
+
+
+def parse_color(c):
+    k = COLOR_ALIASES.get(str(c).strip().casefold())
+    if not k:
+        raise ApiError(f"Unknown color {c!r}: use {', '.join(NOTE_COLORS.values())}")
+    return k
+
+
+def get_notes(data):
+    notes = data.get("notes")
+    if not isinstance(notes, list):
+        notes = data["notes"] = []
+    return notes
+
+
+def note_view(notes, n):
+    return {"pos": notes.index(n) + 1, "id": n.get("id"), "color": NOTE_COLORS.get(n.get("color"), "yellow"),
+            "text": n.get("text", "")}
+
+
+def find_note(notes, nid):
+    for n in notes:
+        if n.get("id") == nid:
+            return n
+    raise ApiError(f"No note with id {nid!r}. Use list_notes or find_notes to see the ids.")
+
+
+def clamp_pos(notes, pos):
+    return max(0, min(len(notes), int(pos) - 1))
+
+
+ID = {"type": "string"}
+TEXT = {"type": "string"}
+
+
+@tool("All notes on the board, in order (pos 1 = top left). Colors: yellow, pink, mint, blue.")
+def list_notes(data):
+    notes = get_notes(data)
+    return {"ok": True, "notes": [note_view(notes, n) for n in notes]}
+
+
+@tool("Notes whose text contains the given words (case-insensitive).", {"query": TEXT}, ["query"])
+def find_notes(data, query):
+    notes, q = get_notes(data), str(query).casefold()
+    return {"ok": True, "notes": [note_view(notes, n) for n in notes if q in n.get("text", "").casefold()]}
+
+
+@tool("Add a note. Default: first position, a random color different from the first note's.",
+      {"text": TEXT, "color": {"type": "string", "enum": COLOR_ENUM}, "position": {"type": "integer", "minimum": 1}},
+      ["text"], write=True)
+def add_note(data, text, color=None, position=1):
+    notes = get_notes(data)
+    if not str(text).strip():
+        raise ApiError("The note is empty")
+    if color:
+        color = parse_color(color)
+    else:
+        last = notes[0].get("color") if notes else None
+        color = random.choice([c for c in NOTE_COLORS if c != last] or list(NOTE_COLORS))
+    n = {"id": uuid.uuid4().hex[:10], "text": str(text), "color": color}
+    notes.insert(clamp_pos(notes, position), n)
+    return {"ok": True, "note": note_view(notes, n)}
+
+
+@tool("Replace the whole text of a note.", {"id": ID, "text": TEXT}, ["id", "text"], write=True)
+def update_note(data, id, text):
+    notes = get_notes(data)
+    n = find_note(notes, id)
+    before = n.get("text", "")
+    n["text"] = str(text)
+    return {"ok": True, "before": before, "note": note_view(notes, n)}
+
+
+@tool("Add a line at the end of a note (use this for 'add X to the note Y').", {"id": ID, "text": TEXT},
+      ["id", "text"], write=True)
+def append_to_note(data, id, text):
+    notes = get_notes(data)
+    n = find_note(notes, id)
+    old = n.get("text", "")
+    n["text"] = (old.rstrip("\n") + "\n" + str(text)) if old.strip() else str(text)
+    return {"ok": True, "note": note_view(notes, n)}
+
+
+@tool("Change the color of a note.", {"id": ID, "color": {"type": "string", "enum": COLOR_ENUM}},
+      ["id", "color"], write=True)
+def set_note_color(data, id, color):
+    notes = get_notes(data)
+    n = find_note(notes, id)
+    n["color"] = parse_color(color)
+    return {"ok": True, "note": note_view(notes, n)}
+
+
+@tool("Move a note to a position (1 = first, top left).", {"id": ID, "position": {"type": "integer", "minimum": 1}},
+      ["id", "position"], write=True)
+def move_note(data, id, position):
+    notes = get_notes(data)
+    n = find_note(notes, id)
+    notes.remove(n)
+    notes.insert(clamp_pos(notes, position), n)
+    return {"ok": True, "note": note_view(notes, n)}
+
+
+@tool("Delete a note for good. The result carries the deleted text so it can be recreated.", {"id": ID}, ["id"],
+      write=True)
+def delete_note(data, id):
+    notes = get_notes(data)
+    n = find_note(notes, id)
+    view = note_view(notes, n)
+    notes.remove(n)
+    return {"ok": True, "deleted": view}
+
+
+# ---------------------------------------------------------------- Task
+def get_tasks(data):
+    tasks = data.get("tasks")
+    if not isinstance(tasks, list):
+        tasks = data["tasks"] = []
+    return tasks
+
+
+def parse_due(due):
+    """'' / None = nessuna scadenza; altrimenti AAAA-MM-GG."""
+    if due in (None, ""):
+        return ""
+    s = str(due).strip()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        raise ApiError(f"Invalid due date {due!r}: use YYYY-MM-DD (or an empty string for none)")
+    try:
+        import datetime
+        datetime.date.fromisoformat(s)
+    except ValueError:
+        raise ApiError(f"Invalid due date {due!r}: that day does not exist")
+    return s
+
+
+def task_view(t):
+    return {"id": t.get("id"), "text": t.get("text", ""), "due": t.get("due") or None, "done": bool(t.get("done"))}
+
+
+def find_task(tasks, tid):
+    for t in tasks:
+        if t.get("id") == tid:
+            return t
+    raise ApiError(f"No task with id {tid!r}. Use list_tasks to see the ids.")
+
+
+@tool("Tasks, open ones first by due date, then the completed ones. include_done=false hides the completed.",
+      {"include_done": {"type": "boolean"}})
+def list_tasks(data, include_done=True):
+    tasks = get_tasks(data)
+    open_ = sorted((t for t in tasks if not t.get("done")), key=lambda t: t.get("due") or "9999")
+    done = [t for t in tasks if t.get("done")] if include_done else []
+    return {"ok": True, "tasks": [task_view(t) for t in open_ + done]}
+
+
+@tool("Add a task, with an optional due date (YYYY-MM-DD).", {"text": TEXT, "due": {"type": "string"}}, ["text"],
+      write=True)
+def add_task(data, text, due=None):
+    if not str(text).strip():
+        raise ApiError("The task is empty")
+    t = {"id": uuid.uuid4().hex[:10], "text": str(text).strip(), "due": parse_due(due), "done": False}
+    get_tasks(data).append(t)
+    return {"ok": True, "task": task_view(t)}
+
+
+@tool("Mark a task done (or open again with done=false).", {"id": ID, "done": {"type": "boolean"}}, ["id"],
+      write=True)
+def complete_task(data, id, done=True):
+    t = find_task(get_tasks(data), id)
+    t["done"] = bool(done)
+    return {"ok": True, "task": task_view(t)}
+
+
+@tool("Change the text and/or the due date of a task (due '' removes the date).",
+      {"id": ID, "text": TEXT, "due": {"type": "string"}}, ["id"], write=True)
+def update_task(data, id, text=None, due=None):
+    t = find_task(get_tasks(data), id)
+    if text is None and due is None:
+        raise ApiError("Give text and/or due")
+    if text is not None:
+        if not str(text).strip():
+            raise ApiError("The task is empty")
+        t["text"] = str(text).strip()
+    if due is not None:
+        t["due"] = parse_due(due)
+    return {"ok": True, "task": task_view(t)}
+
+
+@tool("Delete a task for good.", {"id": ID}, ["id"], write=True)
+def delete_task(data, id):
+    tasks = get_tasks(data)
+    t = find_task(tasks, id)
+    tasks.remove(t)
+    return {"ok": True, "deleted": task_view(t)}
+
+
+@tool("Remove all completed tasks.", write=True)
+def clear_completed(data):
+    tasks = get_tasks(data)
+    gone = [task_view(t) for t in tasks if t.get("done")]
+    data["tasks"] = [t for t in tasks if not t.get("done")]
+    return {"ok": True, "removed": gone}
 
 
 # ---------------------------------------------------------------- Pannelli
