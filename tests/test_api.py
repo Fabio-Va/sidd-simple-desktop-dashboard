@@ -230,6 +230,97 @@ class Avoid(unittest.TestCase):
         self.assertEqual(meals.normalize({"avoid": ["Ceci", " ", "uova  sode"]})["avoid"], ["ceci", "uova sode"])
 
 
+class Weeks(Base):
+    """Rotazione di due settimane: ogni pasto e ogni preparazione ha la sua settimana."""
+
+    def meal(self, dish, week=None, days=("wed",), **extra):
+        m = {"days": list(days), "slot": "dinner", "dish": dish,
+             "ingredients": [{"name": "pollo", "qty": {"Io": 100}, "unit": "g", "aisle": "meat_fish"}]}
+        return self.call("set_meal", meal=m, **({"week": week} if week else {}), **extra)
+
+    def test_existing_meals_are_week_1(self):
+        r = self.call("get_plan", week=1)
+        self.assertEqual([m["week"] for m in r["meals"]], [1])
+        self.assertEqual(self.call("get_plan", week=2)["meals"], [])
+
+    def test_active_week_alternates_by_date(self):
+        import datetime as dt
+        m = meals.normalize({"weeks": 2})
+        mon = dt.date(2026, 11, 30)  # l'ancora di default: settimana 1 con un numero pari di settimane da qui
+        got = [meals.active_week(m, mon + dt.timedelta(days=7 * i + d)) for i in range(4) for d in (0, 6)]
+        self.assertEqual(got, [1, 1, 2, 2, 1, 1, 2, 2])
+        self.assertEqual(meals.active_week(meals.normalize({"weeks": 1}), mon + dt.timedelta(days=7)), 1)
+        self.assertEqual(meals.active_week(m, dt.date(2026, 12, 31)), meals.active_week(m, dt.date(2027, 1, 3)))
+
+    def test_weeks_1_always_active_1_and_default(self):
+        self.assertEqual(self.call("get_plan")["weeks"], 1)
+        self.call("set_weeks", weeks=2)
+        self.assertEqual(self.call("get_plan")["weeks"], 2)
+        self.call("set_weeks", weeks=1)
+        self.assertEqual(self.call("get_plan")["active_week"], 1)
+        self.fails("set_weeks", "must be 1 or 2", weeks=3)
+
+    def test_set_rotation_moves_the_alternation(self):
+        self.call("set_weeks", weeks=2)
+        self.assertEqual(self.call("set_rotation", week=2)["active_week"], 2)
+        self.assertEqual(self.call("get_plan")["active_week"], 2)
+        self.assertEqual(self.call("set_rotation", week=1)["active_week"], 1)
+
+    def test_set_meal_week_rules(self):
+        self.assertEqual(self.meal("a")["meal"]["week"], 1)                       # default 1
+        b = self.meal("b", week=2)["meal"]
+        self.assertEqual(b["week"], 2)
+        m = {"id": b["id"], "days": ["thu"], "slot": "dinner", "dish": "b2", "ingredients": []}
+        self.assertEqual(self.call("set_meal", meal=m)["meal"]["week"], 2)        # sostituire tiene la settimana
+        self.assertEqual(self.call("set_meal", meal={**m, "week": 1})["meal"]["week"], 1)
+        self.fails("set_meal", "disagree", meal={**m, "week": 1}, week=2)
+        self.fails("set_meal", "Invalid week", meal=m, week=3)
+
+    def test_get_plan_and_shopping_are_per_week(self):
+        self.call("set_weeks", weeks=2)
+        self.meal("uno", week=1)
+        self.meal("due", week=2, days=("mon", "tue"))
+        self.assertEqual([x["dish"] for x in self.call("get_plan", week=2)["meals"]], ["due"])
+        s1 = self.call("get_shopping_list", week=1)
+        s2 = self.call("get_shopping_list", week=2)
+        self.assertEqual((s1["week"], s2["week"]), (1, 2))
+        qty = lambda s, name: next(i["qty"] for g in s["groups"] for i in g["items"] if i["name"] == name)
+        self.assertEqual(qty(s1, "pollo"), 100.0)   # un solo giorno
+        self.assertEqual(qty(s2, "pollo"), 200.0)   # lunedì e martedì
+        self.assertEqual(qty(s1, "riso"), 170.0 * 2)  # il pasto di prima (lun e mar, 100 + 70)
+
+    def test_batch_is_per_week(self):
+        self.call("set_batch", items=[{"name": "lenticchie secche", "qty": 300, "unit": "g"}])            # settimana 1
+        self.call("set_batch", items=[{"name": "ragù", "qty": 500, "unit": "g"}], week=2)
+        self.assertEqual([i["name"] for i in self.call("get_plan", week=1)["weekend_prep"]], ["lenticchie secche"])
+        self.assertEqual([i["name"] for i in self.call("get_plan", week=2)["weekend_prep"]], ["ragù"])
+        names = lambda w: [i["name"] for g in self.call("get_shopping_list", week=w)["groups"] for i in g["items"]]
+        self.assertIn("lenticchie secche", names(1))
+        self.assertNotIn("lenticchie secche", names(2))
+        self.assertIn("ragù", names(2))
+        self.call("set_batch", items=[], week=1)                                       # svuota solo la sua settimana
+        self.assertEqual(len(self.call("get_plan", week=2)["weekend_prep"]), 1)
+        self.assertEqual([i["week"] for i in self.read()["meals"]["batch"]], [2])
+
+    def test_copy_week(self):
+        self.call("set_batch", items=[{"name": "lenticchie secche", "qty": 300, "unit": "g"}])
+        r = self.call("copy_week", source=1, target=2)
+        self.assertEqual((r["meals"], r["weekend_prep"]), (1, 1))
+        a, b = self.call("get_plan", week=1)["meals"][0], self.call("get_plan", week=2)["meals"][0]
+        self.assertNotEqual(a["id"], b["id"])
+        self.assertEqual(a["dish"], b["dish"])
+        self.fails("copy_week", "not empty", source=1, target=2)
+        self.assertEqual(self.call("copy_week", source=1, target=2, replace=True)["meals"], 1)
+        self.fails("copy_week", "same week", source=1, target=1)
+
+    def test_delete_and_avoid_with_weeks(self):
+        mid = self.meal("x", week=2)["meal"]["id"]
+        self.assertTrue(self.call("delete_meal", id=mid)["ok"])
+        self.call("set_avoid_list", items=["pollo"])
+        self.fails("set_meal", "avoid list", meal={"days": ["mon"], "slot": "lunch", "dish": "x", "ingredients": [
+            {"name": "pollo", "qty": {"Io": 1}}]}, week=2)
+
+
 class Notes(Base):
     def test_list_and_find(self):
         self.call("add_note", text="Spesa: latte")

@@ -591,6 +591,31 @@ TEXTS = {
         "fr": "Repas déjà dans le plan qui en contiennent : {meals}.",
         "es": "Comidas ya en el plan que los contienen: {meals}.", "zh": "计划中已有含这些食物的餐点：{meals}。"},
 
+    # --- rotazione di due settimane
+    "Settimana {n}": {"en": "Week {n}", "fr": "Semaine {n}", "es": "Semana {n}", "zh": "第 {n} 周"},
+    "Settimana in corso": {"en": "Current week", "fr": "Semaine en cours", "es": "Semana en curso", "zh": "本周"},
+    "Vedi la settimana {n}": {"en": "Show week {n}", "fr": "Voir la semaine {n}", "es": "Ver la semana {n}",
+                              "zh": "查看第 {n} 周"},
+    "non in corso": {"en": "not current", "fr": "pas en cours", "es": "no en curso", "zh": "非本周"},
+    "Copia nella settimana {n}": {"en": "Copy to week {n}", "fr": "Copier dans la semaine {n}",
+                                  "es": "Copiar a la semana {n}", "zh": "复制到第 {n} 周"},
+    "Togliere tutti i pasti della settimana {n}?": {
+        "en": "Remove all meals of week {n}?", "fr": "Retirer tous les repas de la semaine {n} ?",
+        "es": "¿Quitar todas las comidas de la semana {n}?", "zh": "删除第 {n} 周的所有餐点？"},
+    "Settimane del piano": {"en": "Weeks in the plan", "fr": "Semaines du plan", "es": "Semanas del plan",
+                            "zh": "计划的周数"},
+    "Con 2 settimane i due piani si alternano, una settimana ciascuno: la settimana in corso si calcola dalla data. "
+    "La spesa, le preparazioni del weekend e «Svuota piano» valgono per la settimana che stai guardando.": {
+        "en": "With 2 weeks the two plans alternate, one week each: the current week is worked out from the date. "
+              "The shopping list, the weekend prep and \"Clear plan\" apply to the week you are looking at.",
+        "fr": "Avec 2 semaines, les deux plans alternent, une semaine chacun : la semaine en cours se calcule "
+              "d'après la date. La liste de courses, les préparations du week-end et « Vider le plan » valent pour "
+              "la semaine affichée.",
+        "es": "Con 2 semanas los dos planes se alternan, una semana cada uno: la semana en curso se calcula por la "
+              "fecha. La lista de la compra, las preparaciones del fin de semana y «Vaciar plan» valen para la "
+              "semana que estás viendo.",
+        "zh": "选择 2 周时，两份计划每周轮换：当前是哪一周由日期自动计算。购物清单、周末备餐和“清空计划”都针对你正在查看的那一周。"},
+
     # --- carosello
     "Carosello": {"en": "Carousel", "fr": "Carrousel", "es": "Carrusel", "zh": "轮播"},
     "Caroselli": {"en": "Carousels", "fr": "Carrousels", "es": "Carruseles", "zh": "轮播"},

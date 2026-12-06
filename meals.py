@@ -15,11 +15,21 @@ In data.json sta tutto sotto la chiave "meals":
   "batch": [{"name": "lenticchie secche", "qty": 300, "unit": "g", "aisle": "dispensa"}],
   "packs": {"riso": {"size": 1000, "unit": "g"}},   # confezioni: la spesa arrotonda per eccesso
   "home": ["olio extravergine"],                      # "già in casa": fuori dalla spesa
-  "avoid": ["ceci", "uova sode"]                      # cibi da non proporre: i pasti che li contengono si rifiutano
+  "avoid": ["ceci", "uova sode"],                     # cibi da non proporre: i pasti che li contengono si rifiutano
+  "weeks": 2,                                         # settimane gestite: 1 (default) o 2 in rotazione
+  "rotation_start": "2024-01-01"                      # un lunedì della settimana 1 (facoltativo): da qui si alternano
 }
+
+Con "weeks": 2 il piano è una rotazione di due settimane: ogni pasto e ogni voce delle preparazioni ha "week"
+(1 o 2, di default 1). La settimana in corso si calcola dalla data (active_week); la spesa è sempre di una
+settimana sola. Con "weeks": 1 la settimana in corso è sempre la 1 (i dati della 2 restano, nascosti).
 """
+import datetime as dt
 import math
 import re
+
+WEEKS = (1, 2)
+ROTATION_DEFAULT = dt.date(2024, 1, 1)  # un lunedì: la settimana 1 è quella con un numero pari di settimane da qui
 
 SLOTS = ["colazione", "pranzo", "spuntino", "cena"]
 AISLES = ["verdura", "frutta", "carne_pesce", "frigo", "dispensa", "surgelati", "altro"]
@@ -89,7 +99,53 @@ def dish_icon(meal):
 
 
 def empty():
-    return {"people": [{"id": "a", "name": "Io"}], "plan": [], "batch": [], "packs": {}, "home": [], "avoid": []}
+    return {"people": [{"id": "a", "name": "Io"}], "plan": [], "batch": [], "packs": {}, "home": [], "avoid": [],
+            "weeks": 1, "rotation_start": ""}
+
+
+def week_of(x):
+    """1 o 2; qualunque altra cosa (assente, sbagliata) vale 1: i piani di prima sono la settimana 1."""
+    try:
+        w = int(x)
+    except (TypeError, ValueError):
+        return 1
+    return w if w in WEEKS else 1
+
+
+def monday(d):
+    return d - dt.timedelta(days=d.weekday())
+
+
+def rotation_anchor(m):
+    try:
+        return monday(dt.date.fromisoformat(str(m.get("rotation_start") or "")))
+    except ValueError:
+        return ROTATION_DEFAULT
+
+
+def active_week(m, today=None):
+    """La settimana (1 o 2) in corso, dalla data: le due si alternano, una a settimana, a partire da
+    rotation_start (o da un'ancora fissa). Con una sola settimana gestita è sempre la 1."""
+    if m.get("weeks") != 2:
+        return 1
+    today = today or dt.date.today()
+    return 1 + ((monday(today) - rotation_anchor(m)).days // 7) % 2
+
+
+def start_rotation(m, week, today=None):
+    """Fa sì che la settimana in corso sia la `week`: sposta l'ancora e restituisce rotation_start."""
+    today = today or dt.date.today()
+    start = monday(today) - dt.timedelta(days=7 * (week_of(week) - 1))
+    m["rotation_start"] = start.isoformat()
+    return m["rotation_start"]
+
+
+def week_meals(m, week):
+    return [x for x in m["plan"] if x["week"] == week]
+
+
+def week_batch(m, week):
+    return [i for i in m["batch"] if i["week"] == week]
 
 
 def normalize(data):
@@ -105,7 +161,7 @@ def normalize(data):
         if not days:
             continue
         out["plan"].append({
-            "id": str(meal.get("id") or ""), "days": sorted(set(days)),
+            "id": str(meal.get("id") or ""), "week": week_of(meal.get("week")), "days": sorted(set(days)),
             "slot": meal.get("slot") if meal.get("slot") in SLOTS else "pranzo",
             "dish": str(meal.get("dish") or ""), "free": bool(meal.get("free")),
             "ingredients": [ingredient(i) for i in meal.get("ingredients", []) if isinstance(i, dict) and i.get("name")],
@@ -117,6 +173,11 @@ def normalize(data):
                     if isinstance(v, dict) and _num(v.get("size")) > 0}
     out["home"] = sorted({key(h) for h in m.get("home", []) if isinstance(h, str) and h.strip()})
     out["avoid"] = sorted({key(h) for h in m.get("avoid", []) if isinstance(h, str) and h.strip()})
+    out["weeks"] = 2 if m.get("weeks") == 2 else 1
+    try:
+        out["rotation_start"] = dt.date.fromisoformat(str(m.get("rotation_start") or "")).isoformat()
+    except ValueError:
+        out["rotation_start"] = ""
     return out
 
 
@@ -146,6 +207,7 @@ def ingredient(i, single=False):
            "aisle": i.get("aisle") if i.get("aisle") in AISLES else "altro"}
     if single:
         out["qty"] = _num(q)
+        out["week"] = week_of(i.get("week"))
     else:
         out["qty"] = {str(k): _num(v) for k, v in q.items()} if isinstance(q, dict) else {}
         if i.get("batch"):
@@ -158,16 +220,16 @@ def key(name):
     return " ".join(str(name).casefold().split())
 
 
-def meals_for_day(m, day):
-    """Pasti di un giorno nell'ordine colazione, pranzo, spuntino, cena."""
-    meals = [x for x in m["plan"] if day in x["days"]]
+def meals_for_day(m, day, week=1):
+    """Pasti di un giorno di una settimana, nell'ordine colazione, pranzo, spuntino, cena."""
+    meals = [x for x in week_meals(m, week) if day in x["days"]]
     return sorted(meals, key=lambda x: SLOTS.index(x["slot"]))
 
 
-def shopping(m):
-    """Lista della spesa della settimana: una voce per ingrediente (e unità), con il totale di tutte
+def shopping(m, week=1):
+    """Lista della spesa di una settimana: una voce per ingrediente (e unità), con il totale di tutte
     le persone e di tutti i giorni. Salta i pasti liberi e gli ingredienti che vengono dalle
-    preparazioni del weekend, aggiunge le preparazioni stesse, arrotonda alle confezioni."""
+    preparazioni del weekend, aggiunge le preparazioni di quella settimana, arrotonda alle confezioni."""
     ids = {p["id"] for p in m["people"]}
     tot = {}
 
@@ -179,7 +241,7 @@ def shopping(m):
             tot[k] = {"name": name.strip(), "qty": 0.0, "unit": unit, "aisle": aisle}
         tot[k]["qty"] += qty
 
-    for meal in m["plan"]:
+    for meal in week_meals(m, week):
         if meal["free"]:
             continue
         for ing in meal["ingredients"]:
@@ -187,7 +249,7 @@ def shopping(m):
                 continue
             per_day = sum(v for p, v in ing["qty"].items() if p in ids)
             add(ing["name"], per_day * len(meal["days"]), ing["unit"], ing["aisle"])
-    for ing in m["batch"]:
+    for ing in week_batch(m, week):
         add(ing["name"], ing["qty"], ing["unit"], ing["aisle"])
 
     home = set(m["home"])

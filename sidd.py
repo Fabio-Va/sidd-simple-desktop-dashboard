@@ -3239,6 +3239,7 @@ class MealsPanel(Panel):
         self.store, self.t = store, theme
         store.data["meals"] = meals.normalize(store.data.get("meals"))
         self.day = dt.date.today().weekday()
+        self.week = self._active = meals.active_week(self.m)  # la settimana che si vede; _active = quella in corso
         self.tabs = TabBar()
         self.tabs.setObjectName("tabs")
         self.tabs.setDocumentMode(True)
@@ -3248,6 +3249,21 @@ class MealsPanel(Panel):
         self.tabs.addTab(_("Piano"))
         self.tabs.addTab(_("Spesa"))
         self.lay.addWidget(self.tabs)
+        # rotazione di due settimane: si vede quella in corso (●) e si può guardare l'altra; solo con 2 settimane
+        self.week_row = QWidget()
+        wr = QHBoxLayout(self.week_row)
+        wr.setContentsMargins(0, 0, 0, 0)
+        wr.setSpacing(4)
+        self.week_btns = {}
+        for w in meals.WEEKS:
+            b = small_button("", "", lambda _c=False, w=w: self.set_week(w), "seg")
+            b.setCheckable(True)
+            b.setAutoExclusive(True)
+            b.setStyleSheet("padding:5px 4px;")
+            b.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            self.week_btns[w] = b
+            wr.addWidget(b, 1)
+        self.lay.addWidget(self.week_row)
         # piano: un giorno alla volta
         self.plan_page = QWidget()
         pp = QVBoxLayout(self.plan_page)
@@ -3309,6 +3325,8 @@ class MealsPanel(Panel):
 
     def set_collapsed(self, on, save=True):
         super().set_collapsed(on, save)
+        if hasattr(self, "week_row"):
+            self.week_row.setVisible(self.m["weeks"] == 2 and not on)
         if not on:  # i pulsanti dipendono dalla scheda aperta
             self.show_tab(self.tabs.currentIndex())
 
@@ -3317,23 +3335,60 @@ class MealsPanel(Panel):
         self.render_plan()
         self.update_status()
 
+    def set_week(self, w):
+        """Guarda un'altra settimana della rotazione (piano e spesa); quella in corso resta segnata."""
+        self.week = w
+        self.render()
+
+    def set_weeks(self, n):
+        """Impostazione: quante settimane ha il piano (1, oppure 2 in rotazione)."""
+        self.m["weeks"] = 2 if n == 2 else 1
+        self.week = self._active = meals.active_week(self.m)
+        self.commit()
+
+    def sync_weeks(self):
+        """Allinea pulsanti e settimana vista a quella in corso, che cambia con la data (la chiama il timer)."""
+        two = self.m["weeks"] == 2
+        active = meals.active_week(self.m)
+        if active != self._active or not two:
+            self._active = active
+            self.week = active  # è passata una settimana (o si è tornati a una sola): si segue quella in corso
+        self.week_row.setVisible(two and not self.collapsed)
+        for w, b in self.week_btns.items():
+            b.setChecked(w == self.week)
+            b.setText(_("Settimana {n}", n=w) + (" ●" if w == active else ""))
+            b.setToolTip(_("Settimana in corso") if w == active else _("Vedi la settimana {n}", n=w))
+
+    def tick(self):
+        """Ogni tanto: se è cambiata la settimana in corso, si ridisegna."""
+        before = (self.week, self._active)
+        self.sync_weeks()
+        if (self.week, self._active) != before:
+            self.render()
+
     def commit(self):
         self.store.data["meals"] = meals.normalize(self.m)
         self.store.save()
         self.render()
 
     def render(self):
+        self.sync_weeks()
         self.render_plan()
         self.render_shop()
         self.update_status()
 
     def update_status(self):
+        parts = []
         if self.tabs.currentIndex() == 1:
             n = sum(1 for it in self.items if not it["home"])
-            self.set_status(_("{n} da comprare", n=n) if n else "")
+            if n:
+                parts.append(_("{n} da comprare", n=n))
         else:
             today = dt.date.today().weekday()
-            self.set_status(_("Oggi") if self.day == today else day_name(self.day, short=False).capitalize())
+            parts.append(_("Oggi") if self.day == today else day_name(self.day, short=False).capitalize())
+        if self.m["weeks"] == 2:  # con la rotazione si dice sempre quale settimana si sta guardando
+            parts.append(_("Settimana {n}", n=self.week) + ("" if self.week == self._active else f" ({_('non in corso')})"))
+        self.set_status(" · ".join(parts))
 
     def meal_tip(self, meal):
         """Porzioni per persona, preparazioni usate e giorni in cui vale."""
@@ -3361,19 +3416,20 @@ class MealsPanel(Panel):
             if w is not None:
                 w.hide()  # sparisce subito, non quando Qt la cancella
                 w.deleteLater()
-        if not self.m["plan"]:
+        has_plan = bool(meals.week_meals(self.m, self.week))
+        if not has_plan:
             self.plan_lay.addWidget(label(_("Nessun piano. Premi + per aggiungere un pasto."), "msg", wrap=True))
-        day_meals = meals.meals_for_day(self.m, self.day)
+        day_meals = meals.meals_for_day(self.m, self.day, self.week)
         for meal in day_meals:
             card = MealCard(meal, self.m["people"], self.edit_meal, self.plan_menu)
             card.setToolTip(self.meal_tip(meal))
             self.plan_lay.addWidget(card)
-        if self.m["plan"] and not day_meals:
+        if has_plan and not day_meals:
             self.plan_lay.addWidget(label(_("Niente in programma per questo giorno."), "msg", wrap=True))
 
     def render_shop(self):
         """Una casella per voce, sotto il nome del reparto; spuntata = già in casa."""
-        self.items = meals.shopping(self.m)
+        self.items = meals.shopping(self.m, self.week)
         while self.shop_lay.count():
             w = self.shop_lay.takeAt(0).widget()
             if w is not None:
@@ -3424,7 +3480,8 @@ class MealsPanel(Panel):
         meal = self._meal(mid) if mid else None
         if mid and not meal:
             return
-        new = None if meal else {"days": [self.day], "slot": "pranzo", "dish": "", "free": False, "ingredients": []}
+        new = None if meal else {"week": self.week, "days": [self.day], "slot": "pranzo", "dish": "", "free": False,
+                                 "ingredients": []}
         dlg = MealDialog(self, self.m["people"], meal or new, avoid=self.m.get("avoid", []))
         if dlg.exec() != QDialog.Accepted:
             return
@@ -3436,9 +3493,12 @@ class MealsPanel(Panel):
         self.commit()
 
     def edit_batch(self):
-        dlg = MealDialog(self, self.m["people"], batch=self.m["batch"], avoid=self.m.get("avoid", []))
+        """Le preparazioni del weekend sono di una settimana: si cambiano quelle della settimana che si vede."""
+        dlg = MealDialog(self, self.m["people"], batch=meals.week_batch(self.m, self.week),
+                         avoid=self.m.get("avoid", []))
         if dlg.exec() == QDialog.Accepted:
-            self.m["batch"] = dlg.ingredients()
+            self.m["batch"] = [i for i in self.m["batch"] if i["week"] != self.week] + \
+                              [{**i, "week": self.week} for i in dlg.ingredients()]
             self.commit()
 
     def plan_menu(self, mid, gpos):
@@ -3447,6 +3507,8 @@ class MealsPanel(Panel):
         edit = m.addAction(_("Modifica…")) if meal else None
         add = m.addAction(_("Nuovo pasto…"))
         only = m.addAction(_("Togli solo da questo giorno")) if meal and len(meal["days"]) > 1 else None
+        other = 3 - self.week
+        cp = m.addAction(_("Copia nella settimana {n}", n=other)) if meal and self.m["weeks"] == 2 else None
         rm = None
         if meal:
             m.addSeparator()
@@ -3460,6 +3522,9 @@ class MealsPanel(Panel):
             self.edit_meal(None)
         elif act == only:
             meal["days"] = [d for d in meal["days"] if d != self.day]
+            self.commit()
+        elif cp is not None and act == cp:
+            self.m["plan"].append({**json.loads(json.dumps(meal)), "id": uuid.uuid4().hex[:10], "week": other})
             self.commit()
         elif act == rm:
             if QMessageBox.question(self, APP_NAME, _("Eliminare «{dish}»?", dish=meal["dish"] or "—")) == QMessageBox.Yes:
@@ -4272,6 +4337,12 @@ class SettingsPanel(Panel):
                                    self.edit_avoid))
         self.lay.addLayout(row)
         self.section(_("Piano"))
+        self.weeks_btns = self.segmented(_("Settimane del piano"), [(1, "1"), (2, "2")],
+                                         lambda k: main.meals.set_weeks(k))
+        self.lay.addWidget(label(_("Con 2 settimane i due piani si alternano, una settimana ciascuno: la settimana "
+                                   "in corso si calcola dalla data. La spesa, le preparazioni del weekend e "
+                                   "«Svuota piano» valgono per la settimana che stai guardando."),
+                                 "status", wrap=True))
         row = QHBoxLayout()
         row.setSpacing(6)
         row.addWidget(small_button(_("Preparazioni del weekend…"),
@@ -4490,9 +4561,12 @@ class SettingsPanel(Panel):
                                                           meals=", ".join(clash)))
 
     def clear_meals(self):
-        if QMessageBox.question(self, APP_NAME, _("Togliere tutti i pasti dal piano?")) == QMessageBox.Yes:
-            self.main.store.data["meals"]["plan"] = []
-            self.main.meals.commit()
+        mp = self.main.meals
+        text = (_("Togliere tutti i pasti della settimana {n}?", n=mp.week) if mp.m["weeks"] == 2
+                else _("Togliere tutti i pasti dal piano?"))
+        if QMessageBox.question(self, APP_NAME, text) == QMessageBox.Yes:
+            mp.m["plan"] = [x for x in mp.m["plan"] if x["week"] != mp.week]
+            mp.commit()
 
     def section(self, text):
         lb = label(text.upper(), "status")
@@ -4530,6 +4604,7 @@ class SettingsPanel(Panel):
                              (self.music_btns, d.get("music") if d.get("music") in MUSIC else ""),
                              (self.ai_btns, d.get("ai") if d.get("ai") in AI_APPS else ""),
                              (self.lang_btns, language()),
+                             (self.weeks_btns, 2 if d.get("meals", {}).get("weeks") == 2 else 1),
                              (self.mlabel_btns, "symbol" if d.get("market_labels") == "symbol" else "name"),
                              (self.interval_btns, d["carousel"].get("interval", 10)),
                              (self.nstyle_btns, d["carousel"].get("note_style", "paper")),
@@ -5453,6 +5528,7 @@ class Main(QMainWindow):
         self.calp.set_status(IT.toString(QDate.currentDate(), "dddd d MMMM yyyy").capitalize())
         if now.hour == 0 and now.minute == 0:
             self.calp.paint_days()
+        self.meals.tick()  # cambia la settimana della rotazione
 
     def set_on_bottom(self, on):
         self.store.data["on_bottom"] = on

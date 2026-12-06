@@ -71,6 +71,7 @@ notes, calendar, tasks, the weather, the markets and your favourite apps one gla
 - Hidden until you switch it on (settings → Meals)
 
 - **Foods to avoid** (settings → Meals): allergies and things nobody eats; a meal that contains one is refused, by the app and by agents
+- **One or two weeks** (settings → Meals → Weeks in the plan): with 2, the plan is a rotation, week 1 and week 2 alternating week by week; the current week is worked out from the date and marked with ●, and you can switch to the other one to look at or edit it. Each meal and each weekend prep belongs to one week, and the shopping list is always for one week (the one you are looking at). Existing meals are week 1; right-click a meal to copy it to the other week
 
 ### Agents
 - `sidd_api.py` lets an AI agent (or a script) read and change SiDD with plain functions, names in English: `get_plan`, `set_meal`, `set_portion`, `get_shopping_list`, `set_at_home`, `add_person`, `set_avoid_list`, `list_notes`, `add_note`, `append_to_note`, `list_tasks`, `add_task`, `complete_task`, `list_carousels`, `set_file_note`, `add_market`, `add_app`, `set_location`, `show_panel`… (`python sidd_api.py list-tools` prints all of them with their parameters)

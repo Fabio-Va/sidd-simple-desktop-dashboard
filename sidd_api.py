@@ -199,17 +199,30 @@ def parse_ingredient(i, m, where, single=False):
     return out
 
 
+WEEK = {"type": "integer", "enum": [1, 2], "description": "rotation week, 1 or 2"}
+
+
+def parse_week(week, default):
+    """1 o 2; se manca, `default` (None = la settimana in corso, calcolata dalla data)."""
+    if week is None:
+        return default
+    if isinstance(week, bool) or week not in (1, 2, "1", "2"):
+        raise ApiError(f"Invalid week {week!r}: use 1 or 2")
+    return int(week)
+
+
 def meal_view(meal, m):
     names = {p["id"]: p["name"] for p in m["people"]}
-    return {"id": meal["id"], "days": [DAY_LABELS[d] for d in meal["days"]],
+    return {"id": meal["id"], "week": meal["week"], "days": [DAY_LABELS[d] for d in meal["days"]],
             "slot": SLOT_LABELS.get(meal["slot"], meal["slot"]), "dish": meal["dish"], "free": meal["free"],
             "ingredients": [{"name": i["name"], "unit": i["unit"], "aisle": AISLE_LABELS.get(i["aisle"], i["aisle"]),
                              "qty": {names[p]: v for p, v in i["qty"].items() if p in names},
                              **({"batch": True} if i.get("batch") else {})} for i in meal["ingredients"]]}
 
 
-def shopping_view(m):
-    items = meals.shopping(m)
+def shopping_view(m, week=None):
+    week = week or meals.active_week(m)
+    items = meals.shopping(m, week)
     groups = []
     for a in meals.AISLES:
         rows = [it for it in items if it["aisle"] == a]
@@ -220,7 +233,7 @@ def shopping_view(m):
                  **({"packs": it["packs"], "pack_size": it["pack_size"]} if it.get("packs") else {})}
                 for it in rows]})
     text = meals.shopping_text(items, {a: AISLE_LABELS[a] for a in meals.AISLES}, "pack of")
-    return {"groups": groups, "text": text, "items": sum(len(g["items"]) for g in groups),
+    return {"week": week, "groups": groups, "text": text, "items": sum(len(g["items"]) for g in groups),
             "at_home": sum(1 for it in items if it["home"])}
 
 
@@ -232,17 +245,23 @@ def check_avoid(meal, m):
 
 
 # ---------------------------------------------------------------- Meals
-@tool("Read the weekly meal plan: people, meals (with ids), weekend prep, foods already at home, avoid list.",
-      {"day": {"type": ["string", "integer"], "description": "only this day: mon..sun or 0..6"}})
-def get_plan(data, day=None):
+@tool("Read the meal plan of one week of the rotation (default: the current week, worked out from the date): "
+      "people, meals (with ids), that week's weekend prep, foods already at home, avoid list. "
+      "weeks says how many weeks the plan has (1 or 2); active_week is the one in progress today.",
+      {"day": {"type": ["string", "integer"], "description": "only this day: mon..sun or 0..6"}, "week": WEEK})
+def get_plan(data, day=None, week=None):
     m = get_meals(data)
+    active = meals.active_week(m)
+    week = parse_week(week, active)
     d = parse_day(day) if day is not None else None
-    plan = [x for x in m["plan"] if d is None or d in x["days"]]
+    plan = [x for x in meals.week_meals(m, week) if d is None or d in x["days"]]
     plan.sort(key=lambda x: (min(x["days"]), meals.SLOTS.index(x["slot"])))
-    return {"ok": True, "people": m["people"], "panel_visible": "meals" not in data.get("hidden", []),
+    return {"ok": True, "weeks": m["weeks"], "week": week, "active_week": active,
+            "rotation_start": m["rotation_start"] or meals.ROTATION_DEFAULT.isoformat(),
+            "people": m["people"], "panel_visible": "meals" not in data.get("hidden", []),
             "meals": [meal_view(x, m) for x in plan],
             "weekend_prep": [{"name": i["name"], "qty": i["qty"], "unit": i["unit"],
-                              "aisle": AISLE_LABELS[i["aisle"]]} for i in m["batch"]],
+                              "aisle": AISLE_LABELS[i["aisle"]]} for i in meals.week_batch(m, week)],
             "at_home": m["home"], "avoid": m["avoid"]}
 
 
@@ -250,6 +269,7 @@ MEAL_SCHEMA = {
     "type": "object", "required": ["days", "slot", "ingredients"],
     "properties": {
         "id": {"type": "string", "description": "id of an existing meal to replace; omit to add a new one"},
+        "week": WEEK,
         "days": {"type": "array", "items": {"type": ["string", "integer"]}, "description": "mon..sun or 0..6"},
         "slot": {"type": "string", "enum": list(SLOT_ALIASES)},
         "dish": {"type": "string"}, "free": {"type": "boolean", "description": "free meal: shown, not on the list"},
@@ -260,9 +280,10 @@ MEAL_SCHEMA = {
 
 
 @tool("Add a meal, or replace the one with the same id. Refused if it contains a food on the avoid list. "
-      "The shopping list is recalculated by itself (see the returned count).",
-      {"meal": MEAL_SCHEMA}, ["meal"], write=True)
-def set_meal(data, meal):
+      "The week is meal.week, else the week parameter, else the week of the meal being replaced, else 1. "
+      "The shopping list of that week is recalculated by itself (see the returned count).",
+      {"meal": MEAL_SCHEMA, "week": WEEK}, ["meal"], write=True)
+def set_meal(data, meal, week=None):
     m = get_meals(data)
     if not isinstance(meal, dict):
         raise ApiError("meal must be an object")
@@ -270,18 +291,23 @@ def set_meal(data, meal):
     if not isinstance(days, list) or not days:
         raise ApiError("meal.days must be a non-empty list (mon..sun)")
     dish = str(meal.get("dish") or "")
-    new = {"id": str(meal.get("id") or uuid.uuid4().hex[:10]), "days": sorted({parse_day(d) for d in days}),
+    in_meal, as_param = parse_week(meal.get("week"), None), parse_week(week, None)
+    if in_meal and as_param and in_meal != as_param:
+        raise ApiError(f"meal.week ({in_meal}) and week ({as_param}) disagree")
+    mid = str(meal.get("id") or uuid.uuid4().hex[:10])
+    idx = next((k for k, x in enumerate(m["plan"]) if x["id"] == mid), None)
+    wk = in_meal or as_param or (m["plan"][idx]["week"] if idx is not None else 1)
+    new = {"id": mid, "week": wk, "days": sorted({parse_day(d) for d in days}),
            "slot": parse_slot(meal.get("slot")), "dish": dish, "free": bool(meal.get("free")),
            "ingredients": [parse_ingredient(i, m, f"meal «{dish}»") for i in meal.get("ingredients", [])]}
     check_avoid(new, m)
-    idx = next((k for k, x in enumerate(m["plan"]) if x["id"] == new["id"]), None)
     if idx is None:
         m["plan"].append(new)
     else:
         m["plan"][idx] = new
     put_meals(data, m)
     return {"ok": True, "replaced": idx is not None, "meal": meal_view(new, m),
-            "shopping_items": shopping_view(m)["items"]}
+            "shopping_items": shopping_view(m, wk)["items"]}
 
 
 @tool("Remove a meal from the plan.", {"id": {"type": "string"}}, ["id"], write=True)
@@ -292,21 +318,24 @@ def delete_meal(data, id):
         raise ApiError(f"No meal with id {id}. Use get_plan to see the ids.")
     m["plan"].remove(meal)
     put_meals(data, m)
-    return {"ok": True, "deleted": meal_view(meal, m), "shopping_items": shopping_view(m)["items"]}
+    return {"ok": True, "deleted": meal_view(meal, m), "shopping_items": shopping_view(m, meal["week"])["items"]}
 
 
-@tool("Replace the weekend prep (pulses, ragù, gnocchi...): raw ingredients, counted once in the shopping list.",
+@tool("Replace the weekend prep (pulses, ragù, gnocchi...) of one week: raw ingredients, counted once in that "
+      "week's shopping list. The other week's prep is untouched. Default week: 1.",
       {"items": {"type": "array", "items": {"type": "object", "required": ["name", "qty"], "properties": {
           "name": {"type": "string"}, "qty": {"type": "number"}, "unit": {"type": "string", "enum": meals.UNITS},
-          "aisle": {"type": "string", "enum": list(AISLE_ALIASES)}}}}}, ["items"], write=True)
-def set_batch(data, items):
+          "aisle": {"type": "string", "enum": list(AISLE_ALIASES)}}}}, "week": WEEK}, ["items"], write=True)
+def set_batch(data, items, week=None):
     m = get_meals(data)
     if not isinstance(items, list):
         raise ApiError("items must be a list")
-    m["batch"] = [parse_ingredient(i, m, "weekend prep", single=True) for i in items]
-    check_avoid({"ingredients": m["batch"]}, m)
+    wk = parse_week(week, 1)
+    new = [{**parse_ingredient(i, m, "weekend prep", single=True), "week": wk} for i in items]
+    check_avoid({"ingredients": new}, m)
+    m["batch"] = [i for i in m["batch"] if i["week"] != wk] + new
     put_meals(data, m)
-    return {"ok": True, "weekend_prep": len(m["batch"]), "shopping_items": shopping_view(m)["items"]}
+    return {"ok": True, "week": wk, "weekend_prep": len(new), "shopping_items": shopping_view(m, wk)["items"]}
 
 
 @tool("Mark a food as already at home (out of the shopping list) or put it back.",
@@ -360,10 +389,51 @@ def set_portion(data, person, ingredient, value, scope="all"):
     return {"ok": True, "changed": changed, "shopping_items": shopping_view(m)["items"]}
 
 
-@tool("The shopping list worked out from the plan: grouped by aisle, rounded up to the pack size, with what is "
-      "already at home marked. Packs only: no prices.")
-def get_shopping_list(data):
-    return {"ok": True, **shopping_view(get_meals(data))}
+@tool("The shopping list of one week, worked out from that week's meals and weekend prep: grouped by aisle, "
+      "rounded up to the pack size, with what is already at home marked. Default week: the current one. "
+      "Packs only: no prices.", {"week": WEEK})
+def get_shopping_list(data, week=None):
+    m = get_meals(data)
+    return {"ok": True, **shopping_view(m, parse_week(week, meals.active_week(m)))}
+
+
+@tool("How many weeks the plan has: 1, or 2 in rotation (the current week alternates by date). Data of week 2 is "
+      "kept when going back to 1.", {"weeks": {"type": "integer", "enum": [1, 2]}}, ["weeks"], write=True)
+def set_weeks(data, weeks):
+    m = get_meals(data)
+    if isinstance(weeks, bool) or weeks not in (1, 2):
+        raise ApiError("weeks must be 1 or 2")
+    m["weeks"] = weeks
+    put_meals(data, m)
+    return {"ok": True, "weeks": weeks, "active_week": meals.active_week(m)}
+
+
+@tool("Say which rotation week the current calendar week is (moves the alternation: next week will be the other "
+      "one). Only matters with 2 weeks.", {"week": WEEK}, ["week"], write=True)
+def set_rotation(data, week):
+    m = get_meals(data)
+    start = meals.start_rotation(m, parse_week(week, 1))
+    put_meals(data, m)
+    return {"ok": True, "rotation_start": start, "active_week": meals.active_week(m)}
+
+
+@tool("Copy all meals and the weekend prep of one week into the other (new ids), to start a rotation from a "
+      "week already planned. Refused if the target week has meals, unless replace is true.",
+      {"source": WEEK, "target": WEEK, "replace": {"type": "boolean"}}, ["source", "target"], write=True)
+def copy_week(data, source, target, replace=False):
+    m = get_meals(data)
+    src, dst = parse_week(source, None), parse_week(target, None)
+    if src == dst:
+        raise ApiError("source and target are the same week")
+    if (meals.week_meals(m, dst) or meals.week_batch(m, dst)) and not replace:
+        raise ApiError(f"Week {dst} is not empty: pass replace=true to overwrite it")
+    m["plan"] = [x for x in m["plan"] if x["week"] != dst] + [
+        {**json.loads(json.dumps(x)), "id": uuid.uuid4().hex[:10], "week": dst} for x in meals.week_meals(m, src)]
+    m["batch"] = [i for i in m["batch"] if i["week"] != dst] + [
+        {**i, "week": dst} for i in meals.week_batch(m, src)]
+    put_meals(data, m)
+    return {"ok": True, "meals": len(meals.week_meals(m, dst)), "weekend_prep": len(meals.week_batch(m, dst)),
+            "shopping_items": shopping_view(m, dst)["items"]}
 
 
 @tool("Add a person who eats. like + factor copies the portions of another person, scaled (once; "
