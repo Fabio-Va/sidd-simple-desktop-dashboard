@@ -2103,8 +2103,7 @@ class MarketPanel(Panel):
         row.addWidget(self.when, 0, Qt.AlignBottom)
         row.addStretch(1)
         self.lay.addLayout(row)
-        cards = QHBoxLayout()
-        cards.setSpacing(8)
+        cards = FlowLayout(8)  # vanno a capo se la colonna è stretta (due colonne), invece di uscire dallo schermo
         self.cards = {}
         for k, title in (("d3", _("3 giorni")), ("mtd", _("Questo mese")), ("y1", _("1 anno")),
                          ("y5", _("5 anni")), ("y10", _("10 anni"))):
@@ -3886,6 +3885,7 @@ class NotesPanel(Panel):
         self.lay.addWidget(self.empty)
         self.grid = ResponsiveGrid(170, spacing=12, item_h=170)
         self.lay.addWidget(self.grid)
+        self.lay.addStretch(1)  # se la card si allunga (due colonne), le note restano in alto
         self.render()
 
     def render(self):
@@ -4542,7 +4542,13 @@ class Main(QMainWindow):
         self.cols = cols = QHBoxLayout()  # una colonna; due quando la finestra è larga
         cols.setContentsMargins(0, 0, 0, 0)
         cols.setSpacing(12)
-        main_col.addLayout(cols, 1)
+        # le colonne prendono l'altezza della più lunga (non quella della finestra): così la corta, allungando
+        # le sue card, finisce esattamente dove finisce l'altra
+        main_col.addLayout(cols)
+        main_col.addStretch(1)
+        self._balance_timer = QTimer(self, singleShot=True, interval=0)
+        self._balance_timer.timeout.connect(lambda: self.balance_expanded_columns(bool(self.two_cols)))
+        content.installEventFilter(self)  # card che cambiano altezza: si ribilancia
         self.col_a, self.col_b = QVBoxLayout(), QVBoxLayout()
         for c in (self.col_a, self.col_b):
             c.setContentsMargins(0, 0, 0, 0)
@@ -4940,22 +4946,45 @@ class Main(QMainWindow):
         self.balance_expanded_columns(two)
 
     def balance_expanded_columns(self, two):
-        """In modalità allargata distribuisce lo spazio extra tra le card della colonna più corta."""
+        """A due colonne le card della colonna più corta si allungano, dividendosi lo spazio, finché le due
+        colonne finiscono alla stessa altezza (sotto i caroselli a tutta larghezza). Le card ridotte restano
+        ridotte. Si ricalcola quando una card cambia altezza (dati caricati, card ridotta o espansa)."""
         layouts = (self.col_a, self.col_b)
-        expanded = self.store.data.get("wide") or self.store.data.get("detached")
-        heights = [layout.sizeHint().height() for layout in layouts]
+
+        def growable(w):
+            if w is None or not w.isVisibleTo(self):
+                return False
+            if w is self.pair_w:  # calendario | task: si allunga se almeno uno dei due è aperto
+                return not (self.calp.collapsed and self.tasksp.collapsed)
+            return not getattr(w, "collapsed", False)
+
+        def need(layout):  # altezza naturale della colonna, senza lo spazio vuoto finale
+            ws = [layout.itemAt(i).widget() for i in range(layout.count())]
+            ws = [w for w in ws if w is not None and w.isVisibleTo(self)]
+            width = layout.geometry().width()
+
+            def h(w):  # card che vanno a capo (pastiglie, mercati): l'altezza dipende dalla larghezza vera
+                return w.heightForWidth(width) if width > 0 and w.hasHeightForWidth() else w.sizeHint().height()
+            return sum(h(w) for w in ws) + max(0, len(ws) - 1) * layout.spacing()
+
         shorter = None
-        if two and expanded:
-            if heights[0] < heights[1]:
-                shorter = layouts[0]
-            elif heights[1] < heights[0]:
-                shorter = layouts[1]
+        if two:
+            a, b = need(layouts[0]), need(layouts[1])
+            if abs(a - b) > 1:
+                shorter = layouts[0] if a < b else layouts[1]
         for layout in layouts:
-            if not layout.count():
+            n = layout.count()
+            if not n:
                 continue
-            for i in range(layout.count() - 1):
-                layout.setStretch(i, 1 if layout is shorter else 0)
-            layout.setStretch(layout.count() - 1, 0 if layout is shorter else 1)
+            grow = layout is shorter and any(growable(layout.itemAt(i).widget()) for i in range(n - 1))
+            for i in range(n - 1):
+                layout.setStretch(i, 1 if grow and growable(layout.itemAt(i).widget()) else 0)
+            layout.setStretch(n - 1, 0 if grow else 1)  # lo spazio vuoto in fondo
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.LayoutRequest and obj is self.scroll.widget():
+            self._balance_timer.start()  # una sola volta, dopo che le misure si sono assestate
+        return False
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
