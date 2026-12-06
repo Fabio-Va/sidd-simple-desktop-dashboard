@@ -274,6 +274,88 @@ def squircle_tile(size, bg, icon=None, letter=None, ink="#FFFFFF", draw=None):
     return QIcon(pm)
 
 
+def paint_glyph(p, kind, s, color):
+    """Disegna un simbolo (più, giro, frecce…) esattamente al centro di un quadrato s x s: i caratteri di un font
+    hanno margini diversi e finiscono fuori centro."""
+    c = QColor(color)
+    pen = QPen(c, s * 0.12, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    pt = lambda x, y: QPointF(x * s, y * s)
+    if kind == "plus":
+        p.drawLine(pt(0.5, 0.22), pt(0.5, 0.78))
+        p.drawLine(pt(0.22, 0.5), pt(0.78, 0.5))
+    elif kind == "minus":
+        p.drawLine(pt(0.24, 0.5), pt(0.76, 0.5))
+    elif kind == "close":
+        p.drawLine(pt(0.27, 0.27), pt(0.73, 0.73))
+        p.drawLine(pt(0.73, 0.27), pt(0.27, 0.73))
+    elif kind in ("left", "right"):
+        a, b = (0.6, 0.4) if kind == "left" else (0.4, 0.6)
+        path = QPainterPath(pt(a, 0.26))
+        path.lineTo(pt(b, 0.5))
+        path.lineTo(pt(a, 0.74))
+        p.drawPath(path)
+    elif kind in ("up", "down"):
+        a, b = (0.6, 0.4) if kind == "up" else (0.4, 0.6)
+        path = QPainterPath(pt(0.26, a))
+        path.lineTo(pt(0.5, b))
+        path.lineTo(pt(0.74, a))
+        p.drawPath(path)
+    elif kind == "pause":
+        p.setPen(Qt.NoPen)
+        p.setBrush(c)
+        for x in (0.3, 0.56):
+            p.drawRoundedRect(QRectF(x * s, 0.24 * s, 0.14 * s, 0.52 * s), s * 0.04, s * 0.04)
+    elif kind == "play":
+        p.setPen(QPen(c, s * 0.06, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(c)
+        p.drawPolygon([pt(0.36, 0.24), pt(0.36, 0.76), pt(0.74, 0.5)])
+    elif kind == "refresh":
+        rect = QRectF(0.24 * s, 0.24 * s, 0.52 * s, 0.52 * s)
+        path = QPainterPath()
+        path.arcMoveTo(rect, 340)
+        path.arcTo(rect, 340, -280)  # in senso orario, finisce in alto a destra
+        end = path.currentPosition()
+        p.drawPath(path)
+        h = s * 0.17  # punta della freccia, nel verso di rotazione
+        t, n = QPointF(0.866, 0.5), QPointF(-0.5, 0.866)
+        p.setPen(QPen(c, s * 0.05, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(c)
+        p.drawPolygon([end + n * h, end - n * h, end + t * (h * 1.4)])
+    elif kind == "wide":
+        p.drawLine(pt(0.2, 0.5), pt(0.8, 0.5))
+        for x, d in ((0.2, 1), (0.8, -1)):
+            path = QPainterPath(pt(x + d * 0.13, 0.36))
+            path.lineTo(pt(x, 0.5))
+            path.lineTo(pt(x + d * 0.13, 0.64))
+            p.drawPath(path)
+    elif kind == "expand":
+        for cx, cy in ((0.22, 0.22), (0.78, 0.22), (0.22, 0.78), (0.78, 0.78)):
+            dx, dy = (0.2 if cx < 0.5 else -0.2), (0.2 if cy < 0.5 else -0.2)
+            path = QPainterPath(pt(cx + dx, cy))
+            path.lineTo(pt(cx, cy))
+            path.lineTo(pt(cx, cy + dy))
+            p.drawPath(path)
+
+
+def vec_icon(kind, color, on=None, hover=None, size=18):
+    """Icona disegnata (vedi paint_glyph). on = colore da selezionata, hover = colore al passaggio del mouse."""
+    dpr = QGuiApplication.primaryScreen().devicePixelRatio() if QGuiApplication.primaryScreen() else 1.0
+    icon = QIcon()
+    for mode, state, col in ((QIcon.Normal, QIcon.Off, color), (QIcon.Active, QIcon.Off, hover or color),
+                             (QIcon.Normal, QIcon.On, on or color), (QIcon.Active, QIcon.On, on or color)):
+        pm = QPixmap(int(size * dpr), int(size * dpr))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        paint_glyph(p, kind, size, col)
+        p.end()
+        icon.addPixmap(pm, mode, state)
+    return icon
+
+
 def is_dark():
     try:
         return QGuiApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
@@ -293,11 +375,20 @@ def stylesheet(t):
     #status {{ font-size:12px; }}
     #price {{ font-family:{FONT_DISPLAY}; font-size:28px; font-weight:700; }}
     #msg {{ background:{t['surface2']}; border-radius:12px; padding:9px 12px; color:{t['muted']}; }}
-    QPushButton, QToolButton#btn {{ background:{t['surface2']}; color:{t['accent']}; border:none;
+    QPushButton, QToolButton#btn {{ background:{t['accent']}; color:{t['accent_ink']}; border:none;
         border-radius:14px; padding:5px 13px; min-height:18px; font-weight:600; }}
-    QPushButton:hover, QToolButton#btn:hover {{ background:{t['line']}; }}
-    QPushButton#primary {{ background:{t['accent']}; color:{t['accent_ink']}; }}
-    QPushButton#primary:hover {{ background:{t['chip_ink']}; }}
+    QPushButton:hover {{ background:{t['chip_ink']}; }}
+    QPushButton:disabled {{ background:{t['surface2']}; color:{t['muted']}; }}
+    QToolButton#btn {{ background:{t['surface2']}; color:{t['accent']}; }}
+    QToolButton#btn:hover {{ background:{t['line']}; }}
+    QPushButton#quiet, QDialogButtonBox QPushButton {{ background:{t['surface2']}; color:{t['accent']}; }}
+    QPushButton#quiet:hover, QDialogButtonBox QPushButton:hover {{ background:{t['line']}; }}
+    QDialogButtonBox QPushButton#primary {{ background:{t['accent']}; color:{t['accent_ink']}; }}
+    QDialogButtonBox QPushButton#primary:hover {{ background:{t['chip_ink']}; }}
+    QPushButton[compact="true"] {{ padding:0; min-height:28px; max-height:28px; min-width:32px; max-width:32px;
+        font-size:15px; }}
+    QPushButton#quiet:disabled, QDialogButtonBox QPushButton:disabled {{ background:{t['surface2']};
+        color:{t['muted']}; }}
     QToolButton#btn::menu-indicator {{ image:none; width:0; }}
     QToolButton#round {{ background:{t['surface']}; color:{t['muted']}; border:none; border-radius:15px;
         min-width:30px; max-width:30px; min-height:30px; max-height:30px; font-size:14px; }}
@@ -328,6 +419,8 @@ def stylesheet(t):
         selection-color:{t['ink']}; outline:none; border:none; }}
     QCheckBox {{ spacing:8px; }}
     QPushButton#seg {{ background:{t['surface2']}; color:{t['ink']}; font-weight:500; }}
+    QPushButton#seg:hover {{ background:{t['line']}; }}
+    QPushButton#seg:checked:hover {{ background:{t['accent']}; }}
     QPushButton#seg:checked {{ background:{t['accent']}; color:{t['accent_ink']}; }}
     QToolButton#round:checked {{ background:{t['accent']}; color:{t['accent_ink']}; }}
     QTabBar#tabs {{ background:transparent; border:none; border-bottom:1px solid {t['line']}; }}
@@ -1308,8 +1401,23 @@ class TabBar(QTabBar):
         e.ignore()
 
 
+GLYPH_BUTTONS = {"+": "plus", "↻": "refresh", "✕": "close"}  # testo → simbolo disegnato, al centro
+
+
+def round_icon(kind):
+    """Icona per i pulsanti tondi (#round): grigia, scura al passaggio, bianca sul colore principale se attivi."""
+    return vec_icon(kind, T["muted"], on=T["accent_ink"], hover=T["ink"], size=16)
+
+
 def small_button(text, tip, fn, name=None):
-    b = QPushButton(text)
+    """Pulsante pieno, nel colore principale (come «+ Nota»). name="quiet" = grigio, per le azioni che tolgono."""
+    kind = GLYPH_BUTTONS.get(text)
+    b = QPushButton("" if kind else text)
+    if kind:
+        b.setIcon(vec_icon(kind, T["ink"] if name == "quiet" else T["accent_ink"], size=16))
+        b.setIconSize(QSize(16, 16))
+        if name != "quiet":
+            b.setMinimumWidth(36)
     if name:
         b.setObjectName(name)
     b.setToolTip(tip)
@@ -2379,13 +2487,14 @@ class MonthCalendar(QCalendarWidget):
         self.setHeaderTextFormat(hf)
         for d in (Qt.Monday, Qt.Tuesday, Qt.Wednesday, Qt.Thursday, Qt.Friday, Qt.Saturday, Qt.Sunday):
             self.setWeekdayTextFormat(d, hf)
-        for name, txt in (("qt_calendar_prevmonth", "‹"), ("qt_calendar_nextmonth", "›")):
+        for name, kind in (("qt_calendar_prevmonth", "left"), ("qt_calendar_nextmonth", "right")):
             b = self.findChild(QToolButton, name)
             if b:
-                b.setIcon(QIcon())
-                b.setText(txt)
-                b.setToolButtonStyle(Qt.ToolButtonTextOnly)
-                b.setStyleSheet(f"color:{T['accent']}; font-size:18px; font-weight:600; padding:0 6px;")
+                b.setText("")
+                b.setIcon(vec_icon(kind, T["accent"], size=18))
+                b.setIconSize(QSize(18, 18))
+                b.setToolButtonStyle(Qt.ToolButtonIconOnly)
+                b.setStyleSheet("padding:0 4px;")
         self.setMinimumHeight(215)
         if T["glass"]:
             # i widget interni riempiono lo sfondo con la palette: li rendo trasparenti
@@ -2991,7 +3100,7 @@ class MealDialog(QDialog):
         row = QHBoxLayout()
         row.setSpacing(6)
         row.addWidget(small_button(_("+ Ingrediente"), _("Aggiungi una riga"), lambda: self.add_row()))
-        row.addWidget(small_button(_("Rimuovi riga"), _("Togli l'ingrediente selezionato"), self.remove_row))
+        row.addWidget(small_button(_("Rimuovi riga"), _("Togli l'ingrediente selezionato"), self.remove_row, "quiet"))
         row.addStretch(1)
         lay.addLayout(row)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -3600,8 +3709,8 @@ def carousel_data(store):
 
 
 def carousel_title(p):
-    return p.get("name") or (os.path.basename(os.path.normpath(p["folder"])) if p.get("folder") else "") \
-        or _("Carosello")
+    folder = os.path.basename(os.path.normpath(p["folder"])) if p.get("folder") else ""
+    return p.get("name") or (folder[:1].upper() + folder[1:]) or _("Carosello")
 
 
 class CarouselPanel(Panel):
@@ -3614,15 +3723,16 @@ class CarouselPanel(Panel):
         self.store, self.pid = store, pid
         self.items, self.idx, self.expanded = [], 0, False
         self.cache, self.loading = {}, set()  # immagini già pronte e in caricamento, per percorso
-        self.prev_btn = small_button("‹", _("Precedente"), lambda: self.step(-1))
-        self.play_btn = small_button("Ⅱ", _("Pausa"), self.toggle_play)
-        self.next_btn = small_button("›", _("Successiva"), lambda: self.step(1))
-        self.rand_btn = small_button("🎲", _("Un file a caso della cartella"), self.random_item)
+        self.prev_btn = small_button("", _("Precedente"), lambda: self.step(-1), "quiet")
+        self.play_btn = small_button("", _("Pausa"), self.toggle_play, "quiet")
+        self.next_btn = small_button("", _("Successiva"), lambda: self.step(1), "quiet")
+        self.rand_btn = small_button("🎲", _("Un file a caso della cartella"), self.random_item, "quiet")
+        for kind, b in (("left", self.prev_btn), ("pause", self.play_btn), ("right", self.next_btn)):
+            b.setIcon(vec_icon(kind, T["ink"], size=16))
+            b.setIconSize(QSize(16, 16))
         for b in (self.rand_btn, self.prev_btn, self.play_btn, self.next_btn):
             b.setFixedSize(32, 28)
-            b.setStyleSheet(f"QPushButton {{ padding:0; font-size:15px; font-weight:600; color:{T['ink']}; "
-                            f"background:{T['surface2']}; border:none; border-radius:14px; }}"
-                            f"QPushButton:disabled {{ color:{T['muted']}; }}")
+            b.setProperty("compact", True)  # senza margini interni: vedi lo stylesheet
             self.head.addWidget(b, 0, Qt.AlignTop)
         self.empty = label("", "msg", wrap=True)
         self.lay.addWidget(self.empty)
@@ -3809,7 +3919,7 @@ class CarouselPanel(Panel):
 
     def toggle_play(self):
         self.playing = not self.playing
-        self.play_btn.setText("Ⅱ" if self.playing else "▶")
+        self.play_btn.setIcon(vec_icon("pause" if self.playing else "play", T["ink"], size=16))
         self.play_btn.setToolTip(_("Pausa") if self.playing else _("Riproduci"))
         self.restart_timer()
 
@@ -4038,7 +4148,7 @@ class SettingsPanel(Panel):
             lambda: main.set_hotkey(self.keyedit.keySequence().toString(QKeySequence.PortableText)))
         row.addWidget(self.keyedit)
         row.addWidget(small_button(_("Nessuna"), _("Disattiva la scorciatoia"),
-                                   lambda: (self.keyedit.clear(), main.set_hotkey(""))))
+                                   lambda: (self.keyedit.clear(), main.set_hotkey("")), "quiet"))
         self.lay.addLayout(row)
 
         # da qui in poi una scheda per pannello, nello stesso ordine della dashboard
@@ -4064,7 +4174,7 @@ class SettingsPanel(Panel):
                                        lambda _c=False, i=p["id"]: self.rename_carousel(i)))
             if len(panels) > 1:
                 x = small_button("✕", _("Togli questo carosello (le sue note vanno perse)"),
-                                 lambda _c=False, i=p["id"]: self.remove_carousel(i))
+                                 lambda _c=False, i=p["id"]: self.remove_carousel(i), "quiet")
                 x.setStyleSheet("padding:1px 7px; min-height:14px;")
                 row.addWidget(x)
             self.lay.addLayout(row)
@@ -4128,7 +4238,7 @@ class SettingsPanel(Panel):
         row.addWidget(small_button(_("Preparazioni del weekend…"),
                                    _("Legumi, ragù e altro che cucini in anticipo: vanno in spesa una volta sola"),
                                    lambda: main.meals.edit_batch()))
-        row.addWidget(small_button(_("Svuota piano"), _("Toglie tutti i pasti"), self.clear_meals))
+        row.addWidget(small_button(_("Svuota piano"), _("Toglie tutti i pasti"), self.clear_meals, "quiet"))
         row.addStretch(1)
         self.lay.addLayout(row)
         self.lay.addWidget(label(_("Doppio clic su un pasto per cambiarlo, tasto destro per le altre azioni. "
@@ -4160,7 +4270,7 @@ class SettingsPanel(Panel):
                 h.setSpacing(4)
                 cb.setToolTip(m[1])
                 h.addWidget(cb)
-                x = small_button("✕", _("Rimuovi {name}", name=m[0]), lambda _c=False, k=key: main.remove_market(k))
+                x = small_button("✕", _("Rimuovi {name}", name=m[0]), lambda _c=False, k=key: main.remove_market(k), "quiet")
                 x.setStyleSheet("padding:1px 7px; min-height:14px;")
                 h.addWidget(x)
                 h.addStretch(1)
@@ -4212,7 +4322,7 @@ class SettingsPanel(Panel):
                                    lambda: main.check_updates(manual=True)))
         row.addWidget(small_button(_("Ripristina impostazioni"),
                                    _("Torna alle impostazioni predefinite (note, task e app restano)"),
-                                   main.restore_defaults))
+                                   main.restore_defaults, "quiet"))
         row.addStretch(1)
         self.lay.addLayout(row)
         row = QHBoxLayout()
@@ -4222,7 +4332,7 @@ class SettingsPanel(Panel):
                                    main.export_log))
         row.addStretch(1)
         self.lay.addLayout(row)
-        quit_ = small_button(_("Chiudi la dashboard"), _("Chiude il programma"), main.close)
+        quit_ = small_button(_("Chiudi la dashboard"), _("Chiude il programma"), main.close, "quiet")
         quit_.setStyleSheet(f"color:{T['down']};")
         self.lay.addWidget(quit_, 0, Qt.AlignLeft)
         ver = label(f"{APP_NAME} {APP_VERSION}", "status")
@@ -4519,27 +4629,27 @@ class Main(QMainWindow):
         gear.toggled.connect(self.set_config_mode)
         mini = QToolButton()
         mini.setObjectName("round")
-        mini.setText("–")
+        mini.setIcon(round_icon("minus"))
         mini.setToolTip(_("Riduci a icona"))
         mini.setCursor(Qt.PointingHandCursor)
         mini.clicked.connect(self.showMinimized)
         close = QToolButton()
         close.setObjectName("round")
-        close.setText("✕")
+        close.setIcon(round_icon("close"))
         close.setToolTip(_("Chiudi SiDD"))
         close.setCursor(Qt.PointingHandCursor)
         close.clicked.connect(self.quit_app)
         # più larga / finestra normale
         self.wide_btn = QToolButton()
         self.wide_btn.setObjectName("round")
-        self.wide_btn.setText("↔")
+        self.wide_btn.setIcon(round_icon("wide"))
         self.wide_btn.setCursor(Qt.PointingHandCursor)
         self.wide_btn.setCheckable(True)
         self.wide_btn.setChecked(bool(store.data.get("wide")))
         self.wide_btn.toggled.connect(self.set_wide)
         self.detach_btn = QToolButton()
         self.detach_btn.setObjectName("round")
-        self.detach_btn.setText("⛶")
+        self.detach_btn.setIcon(round_icon("expand"))
         self.detach_btn.setCursor(Qt.PointingHandCursor)
         self.detach_btn.setCheckable(True)
         self.detach_btn.setChecked(bool(store.data.get("detached")))
