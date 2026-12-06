@@ -863,22 +863,49 @@ def fetch_market(key):
             pts, src, currency = fn(sym)
             if len(pts) >= 5:
                 return {"points": pts, "source": src, "currency": currency,
-                        "fetched": dt.datetime.now().strftime("%H:%M")}
+                        "fetched": dt.datetime.now().strftime("%H:%M"), "day": dt.date.today().isoformat()}
             errs.append(f"{src}: pochi dati")
         except Exception as e:  # noqa: BLE001
             errs.append(str(e))
     raise RuntimeError("; ".join(errs))
 
 
-def fetch_markets(keys):
-    """Scarica tutti i titoli scelti; per ognuno il risultato o il messaggio d'errore."""
+def fetch_markets(keys, cached=None, force=False):
+    """Un titolo si scarica una volta al giorno: se ne ho già uno di oggi (cached) lo riuso, salvo force.
+    Se il download fallisce uso l'ultimo salvato (anche di un giorno fa); solo senza nulla do l'errore."""
+    today = dt.date.today().isoformat()
+    cached = cached or {}
     out = {}
     for k in keys:
+        c = cached.get(k)
+        has = isinstance(c, dict) and bool(c.get("points"))
+        if has and not force and c.get("day") == today:
+            out[k] = c
+            continue
         try:
             out[k] = fetch_market(k)
         except Exception as e:  # noqa: BLE001
-            out[k] = {"error": str(e)}
+            out[k] = c if has else {"error": str(e)}
     return out
+
+
+def load_market_cache(path):
+    """I dati di mercato salvati sul disco ({titolo: dati}); vuoto se il file manca o è rovinato."""
+    try:
+        c = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in c.items() if isinstance(v, dict) and v.get("points")} if isinstance(c, dict) else {}
+
+
+def save_market_cache(path, cache):
+    path = Path(path)
+    tmp = path.with_suffix(".tmp")
+    try:
+        tmp.write_text(json.dumps(cache, separators=(",", ":")), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
 
 
 def range_points(pts, key):
@@ -2182,7 +2209,10 @@ class MarketPanel(Panel):
         self.store, self.t = store, theme
         self.pts = []
         self.key = "mtd"
-        self.results = {}   # titolo -> dati scaricati (o errore)
+        # i dati si scaricano una volta al giorno e restano sul disco: all'avvio si vedono subito, anche offline
+        self.cache_path = store.dir / "market_cache.json"
+        self.cache = load_market_cache(self.cache_path)
+        self.results = dict(self.cache)   # titolo -> dati scaricati (o errore)
         self.current = None
         # schede in stile browser, una per titolo scelto
         self.tabs = TabBar()
@@ -2225,7 +2255,7 @@ class MarketPanel(Panel):
         self.chart.set_mark(store.data.get("market_mark", ""))
         self.chart.markChanged.connect(self.save_mark)
         self.lay.addWidget(self.chart, 1)
-        self.head.addWidget(small_button("↻", _("Aggiorna"), self.refresh))
+        self.head.addWidget(small_button("↻", _("Aggiorna"), lambda: self.refresh(force=True)))
         self.select("mtd")
         self.set_markets()
 
@@ -2310,13 +2340,20 @@ class MarketPanel(Panel):
         name = _(MARKETS[key][0]) if key in MARKETS else ""
         return _("Non riesco a scaricare {name}. Controlla la connessione; riprovo tra 15 minuti.", name=name)
 
-    def refresh(self):
+    def refresh(self, force=False):
+        """Scarica i titoli che non ho già di oggi; force (il pulsante ↻) li riscarica tutti."""
         keys = self.markets()
         if keys:
-            run_bg(fetch_markets, (keys,), self.on_results, self.on_err)
+            run_bg(fetch_markets, (keys, dict(self.cache), force), self.on_results, self.on_err)
 
     def on_results(self, results):
         self.results.update(results)
+        fresh = {k: v for k, v in results.items() if v.get("points")}
+        if any(self.cache.get(k) is not v for k, v in fresh.items()):  # qualcosa di nuovo: lo salvo sul disco
+            self.cache.update(fresh)
+            keep = set(MARKETS) | set(self.markets())
+            self.cache = {k: v for k, v in self.cache.items() if k in keep}
+            save_market_cache(self.cache_path, self.cache)
         for k, v in results.items():  # annoto ogni titolo non scaricato, anche se non è la scheda aperta
             if "error" in v:
                 log_error(self.title.text(), f"{MARKETS[k][0] if k in MARKETS else k}: {v['error']}")
@@ -2339,7 +2376,9 @@ class MarketPanel(Panel):
                 c.val.setStyleSheet(f"color:{self.t['up'] if ch >= 0 else self.t['down']}")
             else:
                 c.val.setText("–")
-        self.price.setToolTip(_("Fonte: {src}, aggiornato alle {time}", src=res["source"], time=res["fetched"]))
+        day = res.get("day") or ""
+        when = res["fetched"] if day == dt.date.today().isoformat() or not day else f"{day[8:]}/{day[5:7]} {res['fetched']}"
+        self.price.setToolTip(_("Fonte: {src}, aggiornato alle {time}", src=res["source"], time=when))
         self.select(self.key)
 
     def on_err(self, m):

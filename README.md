@@ -89,7 +89,7 @@ notes, calendar, tasks, the weather, the markets and your favourite apps one gla
 - Value and change over **3 days, this month, 1 year, 5 years and 10 years**; click a range to change the chart
 - Guide lines for each range (days, weeks, quarters, years) and the dates at both ends
 - **Click the chart to set a bookmark** on a date: it stays there when you switch instrument or range and shows the change since then; click again to remove it
-- Data from Yahoo Finance with Stooq as fallback, refreshed every 15 minutes
+- Data from Yahoo Finance with Stooq as fallback, **downloaded once a day** and saved in `market_cache.json` in the data folder: SiDD shows it at once when it starts, even offline, and keeps the last copy if a download fails. The ↻ button downloads again right away
 
 ![Markets](docs/screenshot-markets.png)
 
