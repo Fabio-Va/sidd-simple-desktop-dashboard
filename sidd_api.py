@@ -644,6 +644,218 @@ def clear_completed(data):
     return {"ok": True, "removed": gone}
 
 
+# ---------------------------------------------------------------- Carosello
+def get_carousel(data):
+    """Come carousel_data di SiDD: sempre almeno un pannello, con i campi al loro posto."""
+    c = data.get("carousel")
+    c = c if isinstance(c, dict) else {}
+    panels = [p for p in c.get("panels", []) if isinstance(p, dict) and p.get("id")]
+    if "folder" in c or "notes" in c:  # vecchio formato, un solo carosello
+        panels.insert(0, {"id": "main", "folder": c.pop("folder", ""), "notes": c.pop("notes", {}),
+                          "current": c.pop("current", "")})
+    if not panels:
+        panels = [{"id": "main"}]
+    for p in panels:
+        p.setdefault("name", "")
+        p.setdefault("folder", "")
+        p.setdefault("current", "")
+        if not isinstance(p.get("notes"), dict):
+            p["notes"] = {}
+    c["panels"] = panels
+    data["carousel"] = c
+    return c
+
+
+def find_carousel(data, ref):
+    panels = get_carousel(data)["panels"]
+    ref = str(ref).strip()
+    hit = [p for p in panels if p["id"] == ref] or \
+          [p for p in panels if ref.casefold() in (p["name"].casefold(), os.path.basename(p["folder"]).casefold())]
+    if len(hit) != 1:
+        names = ", ".join(f"{p['id']} ({p['name'] or os.path.basename(p['folder']) or 'empty'})" for p in panels)
+        raise ApiError(f"{'No' if not hit else 'More than one'} carousel matches {ref!r}. Carousels: {names}")
+    return hit[0]
+
+
+def carousel_view(p):
+    return {"id": p["id"], "name": p["name"], "folder": p["folder"], "notes": len(p["notes"]),
+            "current": p["current"] or None}
+
+
+CAROUSEL = {"type": "string", "description": "carousel id, name or folder name"}
+
+
+@tool("The carousels (photo/video folders): id, name, folder, how many files have a note.")
+def list_carousels(data):
+    return {"ok": True, "carousels": [carousel_view(p) for p in get_carousel(data)["panels"]]}
+
+
+@tool("Add a carousel on a folder of photos and videos (it must exist).",
+      {"folder": {"type": "string"}, "name": {"type": "string"}}, ["folder"], write=True)
+def add_carousel(data, folder, name=""):
+    f = os.path.normpath(str(folder))
+    if not os.path.isdir(f):
+        raise ApiError(f"Folder not found: {f}")
+    c = get_carousel(data)
+    p = {"id": uuid.uuid4().hex[:8], "name": str(name).strip(), "folder": f, "notes": {}, "current": ""}
+    if len(c["panels"]) == 1 and not c["panels"][0]["folder"] and not c["panels"][0]["notes"]:
+        c["panels"] = []  # il carosello vuoto di partenza lascia il posto a questo
+    c["panels"].append(p)
+    return {"ok": True, "carousel": carousel_view(p)}
+
+
+@tool("Remove a carousel. Its file notes are lost: the result says how many.", {"carousel": CAROUSEL}, ["carousel"],
+      write=True)
+def remove_carousel(data, carousel):
+    p = find_carousel(data, carousel)
+    get_carousel(data)["panels"].remove(p)
+    return {"ok": True, "removed": carousel_view(p)}
+
+
+@tool("Files of a carousel's folder (photos and videos, sorted) with their note, optionally filtered by text "
+      "in the path. Large folders: use query and limit.",
+      {"carousel": CAROUSEL, "query": {"type": "string"}, "limit": {"type": "integer", "minimum": 1}},
+      ["carousel"])
+def list_files(data, carousel, query="", limit=200):
+    import media
+    p = find_carousel(data, carousel)
+    if not p["folder"] or not os.path.isdir(p["folder"]):
+        raise ApiError("This carousel has no folder (or it is missing)")
+    q = str(query).casefold()
+    items = [i for i in media.scan(p["folder"]) if q in i["rel"].casefold()]
+    out = [{"file": i["rel"], "kind": i["kind"], "title": media.title(i["rel"]), "note": p["notes"].get(i["rel"], "")}
+           for i in items[:int(limit)]]
+    return {"ok": True, "total": len(items), "files": out}
+
+
+@tool("The note of one file of a carousel (empty if none).", {"carousel": CAROUSEL, "file": {"type": "string"}},
+      ["carousel", "file"])
+def get_file_note(data, carousel, file):
+    p = find_carousel(data, carousel)
+    return {"ok": True, "file": file, "note": p["notes"].get(file, "")}
+
+
+@tool("Write the note of a file (path relative to the carousel folder, as list_files gives it). "
+      "An empty text removes the note.", {"carousel": CAROUSEL, "file": {"type": "string"}, "text": TEXT},
+      ["carousel", "file", "text"], write=True)
+def set_file_note(data, carousel, file, text):
+    import media
+    p = find_carousel(data, carousel)
+    file = str(file).replace("\\", "/")
+    if not p["folder"] or not os.path.isdir(p["folder"]):
+        raise ApiError("This carousel has no folder (or it is missing)")
+    if file not in {i["rel"] for i in media.scan(p["folder"])}:
+        raise ApiError(f"{file!r} is not a file of this carousel. Use list_files to see them.")
+    before = p["notes"].get(file, "")
+    if str(text).strip():
+        p["notes"][file] = str(text)
+    else:
+        p["notes"].pop(file, None)
+    return {"ok": True, "file": file, "before": before, "note": p["notes"].get(file, "")}
+
+
+# ---------------------------------------------------------------- Mercati, app, meteo
+BUILTIN_MARKETS = {"spx": "S&P 500", "ndx": "Nasdaq 100", "dji": "Dow Jones", "ftsemib": "FTSE MIB", "btc": "Bitcoin",
+                   "gold": "Gold", "gsci": "Commodities (S&P GSCI)", "world": "MSCI World",
+                   "spxt": "S&P 500 ex tech", "china": "China (Shanghai)", "em": "Emerging markets"}
+
+
+@tool("Markets shown in the Markets panel, the built-in ones available and the custom symbols.")
+def list_markets(data):
+    custom = [c for c in data.get("custom_markets", []) if isinstance(c, dict) and c.get("symbol")]
+    return {"ok": True, "shown": data.get("markets", ["spx"]), "available": BUILTIN_MARKETS,
+            "custom": custom}
+
+
+@tool("Show a market: a built-in key (see list_markets) or a Yahoo Finance symbol (e.g. AAPL, ENI.MI) with an "
+      "optional display name.", {"market": {"type": "string"}, "name": {"type": "string"}}, ["market"], write=True)
+def add_market(data, market, name=""):
+    shown = data.setdefault("markets", ["spx"])
+    key = str(market).strip()
+    if key.casefold() in BUILTIN_MARKETS:
+        key = key.casefold()
+    else:
+        sym = key.upper()
+        if not re.fullmatch(r"[\^A-Z0-9.=\-]{1,20}", sym):
+            raise ApiError(f"{market!r} is neither a built-in market nor a valid symbol")
+        customs = data.setdefault("custom_markets", [])
+        if not any(c.get("symbol") == sym for c in customs):
+            customs.append({"symbol": sym, "name": str(name).strip() or sym})
+        key = "c:" + sym
+    if key not in shown:
+        shown.append(key)
+    return {"ok": True, "shown": shown}
+
+
+@tool("Stop showing a market (a custom symbol is forgotten too).", {"market": {"type": "string"}}, ["market"],
+      write=True)
+def remove_market(data, market):
+    key = str(market).strip()
+    key = key.casefold() if key.casefold() in BUILTIN_MARKETS else "c:" + key.removeprefix("c:").upper()
+    shown = data.get("markets", ["spx"])
+    if key not in shown:
+        raise ApiError(f"{market!r} is not shown. Use list_markets.")
+    data["markets"] = [k for k in shown if k != key]
+    if key.startswith("c:"):
+        data["custom_markets"] = [c for c in data.get("custom_markets", []) if c.get("symbol") != key[2:]]
+    return {"ok": True, "shown": data["markets"]}
+
+
+def get_apps(data):
+    apps = data.get("apps")
+    if not isinstance(apps, list):
+        apps = data["apps"] = []
+    return apps
+
+
+@tool("The shortcuts of the Apps panel (programs, files, links).")
+def list_apps(data):
+    return {"ok": True, "apps": [{"name": a.get("name", ""), "target": a.get("target", "")} for a in get_apps(data)]}
+
+
+@tool("Add a link (https://..., spotify:, steam://...) to the Apps panel. Programs and files are added by the "
+      "user from the app, not here.", {"name": {"type": "string"}, "url": {"type": "string"}}, ["name", "url"],
+      write=True)
+def add_app(data, name, url):
+    url = str(url).strip()
+    if not url:
+        raise ApiError("Empty address")
+    if "://" not in url and ":" not in url.split("/")[0]:
+        url = "https://" + url
+    if url.lower().startswith(("javascript:", "data:", "file:")) or re.match(r"^[a-zA-Z]:[\\/]", url):
+        raise ApiError("Only links are accepted (not programs, files, javascript: or data:)")
+    app = {"name": str(name).strip() or url.split("://")[-1].split("/")[0], "target": url}
+    get_apps(data).append(app)
+    return {"ok": True, "app": app}
+
+
+@tool("Remove a shortcut from the Apps panel, by name.", {"name": {"type": "string"}}, ["name"], write=True)
+def remove_app(data, name):
+    apps = get_apps(data)
+    hit = [a for a in apps if a.get("name", "").casefold() == str(name).strip().casefold()]
+    if len(hit) != 1:
+        raise ApiError(f"{'No' if not hit else 'More than one'} app named {name!r}. Use list_apps.")
+    apps.remove(hit[0])
+    return {"ok": True, "removed": hit[0]}
+
+
+@tool("Set the place for the weather. Give the label and its coordinates (decimal degrees).",
+      {"label": {"type": "string"}, "lat": {"type": "number", "minimum": -90, "maximum": 90},
+       "lon": {"type": "number", "minimum": -180, "maximum": 180}}, ["label", "lat", "lon"], write=True)
+def set_location(data, label, lat, lon):
+    if not str(label).strip():
+        raise ApiError("Empty label")
+    loc = {"name": str(label).split(",")[0].strip(), "lat": float(lat), "lon": float(lon), "label": str(label).strip()}
+    data["weather_loc"] = loc
+    return {"ok": True, "location": loc}
+
+
+@tool("The place used for the weather (null if none).")
+def get_location(data):
+    loc = data.get("weather_loc")
+    return {"ok": True, "location": loc if isinstance(loc, dict) and "lat" in loc else None}
+
+
 # ---------------------------------------------------------------- Pannelli
 def panel_tool(show):
     verb = "show" if show else "hide"

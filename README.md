@@ -72,7 +72,7 @@ notes, calendar, tasks, the weather, the markets and your favourite apps one gla
 - **Foods to avoid** (settings → Meals): allergies and things nobody eats; a meal that contains one is refused, by the app and by agents
 
 ### Agents
-- `sidd_api.py` lets an AI agent (or a script) read and change SiDD with plain functions, names in English: `get_plan`, `set_meal`, `set_portion`, `get_shopping_list`, `set_at_home`, `add_person`, `set_avoid_list`, `list_notes`, `add_note`, `append_to_note`, `list_tasks`, `add_task`, `complete_task`, `show_panel`… (`python sidd_api.py list-tools` prints all of them with their parameters)
+- `sidd_api.py` lets an AI agent (or a script) read and change SiDD with plain functions, names in English: `get_plan`, `set_meal`, `set_portion`, `get_shopping_list`, `set_at_home`, `add_person`, `set_avoid_list`, `list_notes`, `add_note`, `append_to_note`, `list_tasks`, `add_task`, `complete_task`, `list_carousels`, `set_file_note`, `add_market`, `add_app`, `set_location`, `show_panel`… (`python sidd_api.py list-tools` prints all of them with their parameters)
 - `python sidd_api.py call get_plan '{"day": "mon"}'` — answers are always JSON (`{"ok": true, …}` or `{"ok": false, "error": …}`)
 - Writes are all-or-nothing (temporary file + replace, the previous version stays in `data.bak.json`) and are redone if the file changes meanwhile; SiDD reloads `data.json` by itself, so the change shows at once
 - The same registry is meant to sit behind an MCP server later

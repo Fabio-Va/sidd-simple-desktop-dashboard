@@ -305,5 +305,70 @@ class Tasks(Base):
         self.fails("complete_task", "No task", id="zz")
 
 
+class Carousel(Base):
+    def setUp(self):
+        super().setUp()
+        self.media = Path(self.tmp.name) / "Film"
+        (self.media / "Heat (1995)").mkdir(parents=True)
+        (self.media / "Heat (1995)" / "Heat (1995).mkv").write_bytes(b"x")
+        (self.media / "foto.jpg").write_bytes(b"x")
+
+    def test_add_list_remove(self):
+        r = self.call("add_carousel", folder=str(self.media), name="Film")["carousel"]
+        self.assertEqual(self.call("list_carousels")["carousels"], [r])  # il carosello vuoto iniziale sparisce
+        self.fails("add_carousel", "Folder not found", folder=str(self.media / "no"))
+        self.call("add_carousel", folder=str(self.media))
+        self.assertEqual(len(self.call("list_carousels")["carousels"]), 2)
+        self.fails("remove_carousel", "More than one", carousel="Film")  # nome e cartella coincidono
+        self.assertEqual(self.call("remove_carousel", carousel=r["id"])["removed"]["name"], "Film")
+
+    def test_files_and_notes(self):
+        self.call("add_carousel", folder=str(self.media), name="Film")
+        files = self.call("list_files", carousel="Film")
+        self.assertEqual(files["total"], 2)
+        self.assertEqual(self.call("list_files", carousel="film", query="heat")["files"][0]["title"], "Heat (1995)")
+        rel = "Heat (1995)/Heat (1995).mkv"
+        self.call("set_file_note", carousel="Film", file=rel, text="Thriller. De Niro e Pacino.")
+        self.assertEqual(self.call("get_file_note", carousel="Film", file=rel)["note"], "Thriller. De Niro e Pacino.")
+        self.assertEqual(self.call("list_carousels")["carousels"][0]["notes"], 1)
+        self.call("set_file_note", carousel="Film", file=rel, text="")
+        self.assertEqual(self.read()["carousel"]["panels"][0]["notes"], {})
+        self.fails("set_file_note", "not a file", carousel="Film", file="nope.mkv", text="x")
+
+    def test_old_format_is_migrated(self):
+        d = self.read()
+        d["carousel"] = {"folder": str(self.media), "notes": {"foto.jpg": "ciao"}, "current": ""}
+        self.write(d)
+        self.assertEqual(self.call("get_file_note", carousel="main", file="foto.jpg")["note"], "ciao")
+
+
+class Misc(Base):
+    def test_markets(self):
+        self.assertEqual(self.call("add_market", market="BTC")["shown"], ["spx", "btc"])  # senza "markets": c'è spx
+        r = self.call("add_market", market="eni.mi", name="Eni")
+        self.assertEqual(r["shown"], ["spx", "btc", "c:ENI.MI"])
+        self.assertEqual(self.read()["custom_markets"], [{"symbol": "ENI.MI", "name": "Eni"}])
+        self.fails("add_market", "valid symbol", market="no way")
+        self.call("remove_market", market="ENI.MI")
+        self.assertEqual(self.read()["custom_markets"], [])
+        self.assertEqual(self.call("list_markets")["shown"], ["spx", "btc"])
+        self.fails("remove_market", "not shown", market="gold")
+
+    def test_apps(self):
+        self.call("add_app", name="Posta", url="mail.google.com")
+        self.assertEqual(self.call("list_apps")["apps"], [{"name": "Posta", "target": "https://mail.google.com"}])
+        self.fails("add_app", "Only links", name="x", url="javascript:alert(1)")
+        self.fails("add_app", "Only links", name="x", url=r"C:\Windows\notepad.exe")
+        self.call("remove_app", name="posta")
+        self.assertEqual(self.call("list_apps")["apps"], [])
+        self.fails("remove_app", "No app", name="posta")
+
+    def test_location(self):
+        self.assertIsNone(self.call("get_location")["location"])
+        self.call("set_location", label="Portogruaro, Veneto, Italia", lat=45.78, lon=12.84)
+        loc = self.call("get_location")["location"]
+        self.assertEqual((loc["name"], loc["lat"]), ("Portogruaro", 45.78))
+
+
 if __name__ == "__main__":
     unittest.main()
