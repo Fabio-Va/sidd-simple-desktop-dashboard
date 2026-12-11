@@ -71,10 +71,12 @@ notes, calendar, tasks, the weather, the markets and your favourite apps one gla
 - Hidden until you switch it on (settings → Meals)
 
 - **Foods to avoid** (settings → Meals): allergies and things nobody eats; a meal that contains one is refused, by the app and by agents
-- **One or two weeks** (settings → Meals → Weeks in the plan): with 2, the plan is a rotation, week 1 and week 2 alternating week by week; the current week is worked out from the date and marked with ●, and you can switch to the other one to look at or edit it. Each meal and each weekend prep belongs to one week, and the shopping list is always for one week (the one you are looking at). Existing meals are week 1; right-click a meal to copy it to the other week
+- **One or two weeks** (settings → Meals → Weeks in the plan): with 2, the plan is a rotation, week 1 and week 2 alternating week by week. Each meal and each weekend prep belongs to one week. This plan is the **model**
+- **A calendar of meals by date**: the model generates, from the diet start, a calendar (at least 4 weeks ahead, extending itself). The Meals panel shows it a week at a time with arrows, with the date on every day, today circled and the next meal highlighted. Changing a meal on one date only changes that date (marked ✎ CHANGED; right-click → "Back to the plan" undoes it); changing the model updates the days from today on that were not changed by hand, and past days never change
+- The **shopping list** is worked out for a range of dates (by default the week you are looking at; pick other dates in the Shopping tab)
 
 ### Agents
-- `sidd_api.py` lets an AI agent (or a script) read and change SiDD with plain functions, names in English: `get_plan`, `set_meal`, `set_portion`, `get_shopping_list`, `set_at_home`, `add_person`, `set_avoid_list`, `list_notes`, `add_note`, `append_to_note`, `list_tasks`, `add_task`, `complete_task`, `list_carousels`, `set_file_note`, `add_market`, `add_app`, `set_location`, `show_panel`… (`python sidd_api.py list-tools` prints all of them with their parameters)
+- `sidd_api.py` lets an AI agent (or a script) read and change SiDD with plain functions, names in English: `get_plan`, `set_meal`, `get_calendar`, `set_day_meal`, `clear_day_meal`, `set_portion`, `get_shopping_list`, `set_at_home`, `add_person`, `set_avoid_list`, `list_notes`, `add_note`, `append_to_note`, `list_tasks`, `add_task`, `complete_task`, `list_carousels`, `set_file_note`, `add_market`, `add_app`, `set_location`, `show_panel`… (`python sidd_api.py list-tools` prints all of them with their parameters)
 - `python sidd_api.py call get_plan '{"day": "mon"}'` — answers are always JSON (`{"ok": true, …}` or `{"ok": false, "error": …}`)
 - Writes are all-or-nothing (temporary file + replace, the previous version stays in `data.bak.json`) and are redone if the file changes meanwhile; SiDD reloads `data.json` by itself, so the change shows at once
 - The same registry is meant to sit behind an MCP server later
@@ -109,6 +111,9 @@ notes, calendar, tasks, the weather, the markets and your favourite apps one gla
 
 ### Privacy
 - Everything stays on your PC in `%APPDATA%\SiDD\data.json` (settings → "Data folder")
+- The meal plan can be tied to the calendar with a diet start (date and first meal, `set_start_date`): the two rotation weeks are counted from there (week 1 begins on the first Monday on or after it), meals before the start are neither shown nor bought, and the panel shows each day's date, marks today and the next meal
+- `python sidd_api.py close` closes a running SiDD (it saves first)
+- To keep the data somewhere else, put the folder path in a `sidd_dir.txt` next to `SiDD.exe` (and `sidd_api.py`). Needed when a packaged app such as Claude for Windows sees its own private `%APPDATA%`: agents would write there and SiDD would never see it
 - The only connections are to Google Calendar (your iCal address), Open-Meteo (weather for the location you set), Yahoo Finance/Stooq (market data), the GitHub API (update check), the sites you add as app links (once, to get their icon), Wikipedia (only if you switch on carousel posters: the movie titles taken from your file names) and, only when you send a bug report, the report form service
 
 ![Settings](docs/screenshot-settings.png)

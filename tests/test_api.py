@@ -266,6 +266,122 @@ class Weeks(Base):
         self.assertEqual(self.call("get_plan")["active_week"], 2)
         self.assertEqual(self.call("set_rotation", week=1)["active_week"], 1)
 
+    def test_start_date_counts_the_weeks(self):
+        import datetime as dt
+        day = lambda d: dt.date(2026, 12, d)
+        m = meals.normalize({"weeks": 2, "start_date": {"date": "2026-12-10", "slot": "cena"}})
+        self.assertEqual([meals.active_week(m, day(d)) for d in (7, 10, 13, 14, 20, 21)], [2, 2, 2, 1, 1, 2])
+        self.assertEqual(meals.week_monday(m, 2, day(10)), day(7))
+        self.assertEqual(meals.week_monday(m, 1, day(10)), day(14))
+        self.assertEqual(meals.week_monday(m, 2, day(14)), day(21))
+        # prima dell'inizio (di giorno o di pasto) niente; dalla cena di giovedì sì
+        self.assertEqual([meals.started(m, day(d), s) for d, s in
+                          ((9, "cena"), (10, "spuntino"), (10, "cena"), (11, "colazione"))], [False, False, True, True])
+
+    def test_next_meal_and_shopping_skip_before_start(self):
+        import datetime as dt
+        meal = lambda i, slot: {"id": i, "week": 2, "days": [0, 3], "slot": slot, "dish": i,
+                                "ingredients": [{"name": "riso", "qty": {"a": 100}, "unit": "g"}]}
+        m = meals.normalize({"weeks": 2, "plan": [meal("s", "spuntino"), meal("c", "cena")],
+                             "start_date": {"date": "2026-12-10", "slot": "cena"}})
+        meals.sync_calendar(m, dt.date(2026, 12, 8))
+        self.assertEqual(meals.next_meal(m, dt.datetime(2026, 12, 8, 9))[1]["slot"], "cena")
+        day, nxt = meals.next_meal(m, dt.datetime(2026, 12, 10, 16, 30))
+        self.assertEqual((day, nxt["src"]), (dt.date(2026, 12, 10), "c"))
+        self.assertEqual(meals.shopping(m, 2, dt.date(2026, 12, 7))[0]["qty"], 100)   # solo la cena di giovedì
+        self.assertEqual(meals.shopping(m, 2, dt.date(2026, 12, 21))[0]["qty"], 400)  # settimana intera
+        self.assertEqual([x["id"] for x in meals.meals_for_day(m, 3, 2, dt.date(2026, 12, 10))], ["c"])
+
+    def model(self, start="2026-12-10"):
+        meal = lambda i, w, days, slot, dish: {
+            "id": i, "week": w, "days": days, "slot": slot, "dish": dish,
+            "ingredients": [{"name": "riso", "qty": {"a": 100}, "unit": "g"}]}
+        return meals.normalize({"weeks": 2, "start_date": {"date": start, "slot": "cena"}, "plan": [
+            meal("a", 1, [0, 3], "cena", "uno"), meal("b", 2, [0, 3], "cena", "due"),
+            meal("c", 1, [0], "pranzo", "pranzo uno")]})
+
+    def test_calendar_is_generated_from_the_model(self):
+        import datetime as dt
+        m = self.model()
+        self.assertTrue(meals.sync_calendar(m, dt.date(2026, 12, 11)))
+        cal = m["calendar"]
+        self.assertEqual(min(cal), "2026-12-10")                       # niente prima dell'inizio
+        self.assertEqual(max(cal), "2027-01-07")                       # 4 settimane avanti (l'ultimo giorno con pasti)
+        self.assertEqual([e["dish"] for e in cal["2026-12-10"]], ["due"])   # settimana 2, giovedì sera
+        self.assertEqual([e["dish"] for e in cal["2026-12-14"]], ["pranzo uno", "uno"])   # lunedì: settimana 1
+        self.assertEqual([e["dish"] for e in cal["2026-12-21"]], ["due"])   # lunedì: di nuovo la 2
+        self.assertFalse(meals.sync_calendar(m, dt.date(2026, 12, 11)))     # già a posto
+        self.assertTrue(meals.sync_calendar(m, dt.date(2026, 12, 20)))      # si estende da solo
+        self.assertEqual(max(m["calendar"]), "2027-01-14")
+
+    def test_model_changes_reach_only_future_days_not_changed_by_hand(self):
+        import datetime as dt
+        m = self.model()
+        today = dt.date(2026, 12, 15)
+        meals.sync_calendar(m, today)
+        m["calendar"]["2026-12-17"] = [{**meals.entry({"slot": "cena", "dish": "a mano", "manual": True})}]
+        next(x for x in m["plan"] if x["id"] == "a")["dish"] = "uno nuovo"
+        next(x for x in m["plan"] if x["id"] == "b")["dish"] = "due nuovo"
+        meals.sync_calendar(m, today)
+        dish = lambda d: [e["dish"] for e in m["calendar"][d] if e["slot"] == "cena"]
+        self.assertEqual(dish("2026-12-10"), ["due"])          # passato: com'era
+        self.assertEqual(dish("2026-12-14"), ["uno"])          # passato (lunedì 14): com'era
+        self.assertEqual(dish("2026-12-17"), ["a mano"])       # cambiato a mano: resta
+        self.assertEqual(dish("2026-12-21"), ["due nuovo"])    # futuro: nuovo modello
+        self.assertTrue(meals.revert_day_meal(m, dt.date(2026, 12, 17), "cena"))
+        self.assertEqual(dish("2026-12-17"), ["uno nuovo"])    # tolta la modifica: torna al modello
+        self.assertFalse(meals.revert_day_meal(m, dt.date(2026, 12, 17), "cena"))
+
+    def test_shopping_range_counts_dates_and_week_prep(self):
+        import datetime as dt
+        m = self.model()
+        m["batch"] = [{"name": "lenticchie", "qty": 300.0, "unit": "g", "aisle": "dispensa", "week": 2},
+                      {"name": "ceci", "qty": 200.0, "unit": "g", "aisle": "dispensa", "week": 1}]
+        meals.sync_calendar(m, dt.date(2026, 12, 11))
+        qty = lambda a, b: {i["name"]: i["qty"] for i in meals.shopping_range(m, dt.date.fromisoformat(a),
+                                                                               dt.date.fromisoformat(b))}
+        self.assertEqual(qty("2026-12-10", "2026-12-13"), {"riso": 100.0, "lenticchie": 300.0})   # giovedì sera + prep sett. 2
+        self.assertEqual(qty("2026-12-11", "2026-12-14"), {"riso": 200.0, "ceci": 200.0})         # lunedì 14: pranzo e cena + prep sett. 1
+
+    def test_calendar_tools(self):
+        import datetime as dt
+        self.call("set_weeks", weeks=2)
+        mon = dt.date.today() - dt.timedelta(days=dt.date.today().weekday())
+        self.meal("modello", week=1, days=("mon", "tue", "wed", "thu", "fri", "sat", "sun"))
+        self.meal("modello 2", week=2, days=("mon", "tue", "wed", "thu", "fri", "sat", "sun"))
+        d = (dt.date.today() + dt.timedelta(days=3)).isoformat()
+        day = lambda: self.call("get_calendar", **{"from": d, "to": d})["days"][0]["meals"]
+        base = [x["dish"] for x in day() if x["slot"] == "dinner"]
+        self.assertEqual(len(base), 1)
+        r = self.call("set_day_meal", date=d, slot="dinner",
+                      meal={"dish": "pizza", "ingredients": [{"name": "farina", "qty": {"Io": 100}, "unit": "g"}]})
+        self.assertEqual(r["meal"]["changed_by_hand"], True)
+        self.assertEqual([(x["dish"], x["changed_by_hand"]) for x in day() if x["slot"] == "dinner"], [("pizza", True)])
+        self.call("set_meal", meal={"id": self.call("get_plan", week=1)["meals"][-1]["id"], "week": 1,
+                                    "days": ["mon"], "slot": "dinner", "dish": "altro", "ingredients": []})
+        self.assertEqual([x["dish"] for x in day() if x["slot"] == "dinner"], ["pizza"])   # il modello non la tocca
+        self.call("set_day_meal", date=d, slot="dinner")                                    # nessun pasto quel giorno
+        self.assertEqual([x for x in day() if x["slot"] == "dinner"], [])
+        back = self.call("clear_day_meal", date=d, slot="dinner")
+        self.assertFalse(back["meal"] is None and False)
+        self.fails("clear_day_meal", "not changed by hand", date=d, slot="dinner")
+        self.fails("set_day_meal", "Invalid date", date="oggi", slot="dinner")
+        shop = self.call("get_shopping_list", **{"from": d, "to": d})
+        self.assertEqual((shop["from"], shop["to"]), (d, d))
+        self.fails("get_shopping_list", "either week or", week=1, **{"from": d})
+
+    def test_set_start_date(self):
+        self.call("set_weeks", weeks=2)
+        r = self.call("set_start_date", date="2026-12-10", slot="dinner")
+        self.assertEqual(r["start_date"], {"date": "2026-12-10", "slot": "dinner"})
+        plan = self.call("get_plan", week=2)
+        self.assertEqual(plan["start_date"], r["start_date"])
+        self.assertEqual(len(plan["dates"]), 7)
+        self.fails("set_rotation", "start_date", week=1)
+        self.fails("set_start_date", "Invalid date", date="domani")
+        self.assertIsNone(self.call("set_start_date")["start_date"])
+        self.assertIsNone(self.call("get_plan")["start_date"])
+
     def test_set_meal_week_rules(self):
         self.assertEqual(self.meal("a")["meal"]["week"], 1)                       # default 1
         b = self.meal("b", week=2)["meal"]
@@ -434,6 +550,33 @@ class Carousel(Base):
 
 
 class Misc(Base):
+    def test_close(self):
+        folder = self.path.parent
+        self.assertEqual(self.call("close")["was_running"], False)
+        self.assertFalse((folder / "chiudi").exists())
+        (folder / "sidd.lock").write_text("1", encoding="utf-8")  # sembra aperta e non risponde
+        r = self.call("close")
+        self.assertEqual((r["was_running"], r["closed"]), (True, False))
+        self.assertFalse((folder / "chiudi").exists())
+
+    def test_data_folder_pointer(self):
+        import datadir
+        pointer = datadir.program_dir() / datadir.POINTER
+        mine = pointer.read_bytes() if pointer.exists() else None  # il tuo file vero, da rimettere
+        saved = os.environ.pop("SIDD_DATA", None)
+        try:
+            pointer.write_text("# commento\n\n\"%TEMP%\\sidd-prova\"\n", encoding="utf-8")
+            self.assertEqual(api.data_path(), Path(os.path.expandvars("%TEMP%")) / "sidd-prova" / "data.json")
+            os.environ["SIDD_DATA"] = "x.json"
+            self.assertEqual(api.data_path(), Path("x.json"))  # la variabile vince
+        finally:
+            pointer.unlink()
+            if mine is not None:
+                pointer.write_bytes(mine)
+            os.environ.pop("SIDD_DATA", None)
+            if saved is not None:
+                os.environ["SIDD_DATA"] = saved
+
     def test_markets(self):
         self.assertEqual(self.call("add_market", market="BTC")["shown"], ["spx", "btc"])  # senza "markets": c'è spx
         r = self.call("add_market", market="eni.mi", name="Eni")

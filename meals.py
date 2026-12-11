@@ -17,14 +17,29 @@ In data.json sta tutto sotto la chiave "meals":
   "home": ["olio extravergine"],                      # "già in casa": fuori dalla spesa
   "avoid": ["ceci", "uova sode"],                     # cibi da non proporre: i pasti che li contengono si rifiutano
   "weeks": 2,                                         # settimane gestite: 1 (default) o 2 in rotazione
-  "rotation_start": "2024-01-01"                      # un lunedì della settimana 1 (facoltativo): da qui si alternano
+  "rotation_start": "2024-01-01",                     # un lunedì della settimana 1 (facoltativo): da qui si alternano
+  "start_date": {"date": "2026-12-10", "slot": "cena"}  # inizio della dieta (facoltativo, null se manca)
 }
 
 Con "weeks": 2 il piano è una rotazione di due settimane: ogni pasto e ogni voce delle preparazioni ha "week"
 (1 o 2, di default 1). La settimana in corso si calcola dalla data (active_week); la spesa è sempre di una
 settimana sola. Con "weeks": 1 la settimana in corso è sempre la 1 (i dati della 2 restano, nascosti).
+
+Il piano sopra è il MODELLO. Da lui nasce il calendario dei pasti, per data, in "calendar":
+
+  "calendar": {"2026-12-10": [{"slot": "cena", "dish": "…", "free": false, "ingredients": […],
+                               "src": "id del pasto del modello", "manual": false}, …], …}
+
+Si genera da start_date (o dal lunedì di oggi) seguendo l'alternanza, almeno 4 settimane avanti, e si estende da
+solo (sync_calendar). I giorni passati restano com'erano; cambiare il modello aggiorna i giorni da oggi in poi
+tranne le voci "manual" (cambiate a mano per quella data, anche «niente», "removed": true).
+
+Con "start_date" il piano è legato al calendario: le settimane si contano da lì (rotation_start non conta più),
+la settimana 1 comincia il primo lunedì da quella data (se si inizia a metà settimana, quei primi giorni sono
+la coda della 2) e i pasti prima dell'inizio non si vedono né entrano nella spesa.
 """
 import datetime as dt
+import json
 import math
 import re
 
@@ -32,6 +47,12 @@ WEEKS = (1, 2)
 ROTATION_DEFAULT = dt.date(2024, 1, 1)  # un lunedì: la settimana 1 è quella con un numero pari di settimane da qui
 
 SLOTS = ["colazione", "pranzo", "spuntino", "cena"]
+# a che ora si mangia (per gli eventi del calendario) e fino a quando un pasto di oggi è ancora «il prossimo»
+SLOT_TIME = {"colazione": dt.time(8, 0), "pranzo": dt.time(13, 0), "spuntino": dt.time(16, 30),
+             "cena": dt.time(20, 0)}
+CALENDAR_AHEAD = 28  # giorni di calendario che si tengono generati davanti a oggi
+SLOT_END = {"colazione": dt.time(10, 30), "pranzo": dt.time(14, 30), "spuntino": dt.time(18, 0),
+            "cena": dt.time(22, 0)}
 AISLES = ["verdura", "frutta", "carne_pesce", "frigo", "dispensa", "surgelati", "altro"]
 UNITS = ["g", "ml", "pz"]
 
@@ -100,7 +121,7 @@ def dish_icon(meal):
 
 def empty():
     return {"people": [{"id": "a", "name": "Io"}], "plan": [], "batch": [], "packs": {}, "home": [], "avoid": [],
-            "weeks": 1, "rotation_start": ""}
+            "weeks": 1, "rotation_start": "", "start_date": None, "calendar": {}}
 
 
 def week_of(x):
@@ -123,13 +144,102 @@ def rotation_anchor(m):
         return ROTATION_DEFAULT
 
 
+def parse_start(value):
+    """{"date": "AAAA-MM-GG", "slot": momento} se valido, altrimenti None."""
+    if not isinstance(value, dict):
+        return None
+    try:
+        day = dt.date.fromisoformat(str(value.get("date") or ""))
+    except ValueError:
+        return None
+    slot = value.get("slot")
+    return {"date": day.isoformat(), "slot": slot if slot in SLOTS else SLOTS[0]}
+
+
+def start_day(m):
+    """La data di inizio della dieta, o None."""
+    start = parse_start(m.get("start_date"))
+    return dt.date.fromisoformat(start["date"]) if start else None
+
+
+def started(m, day, slot):
+    """True se quel pasto di quel giorno è dall'inizio della dieta in poi."""
+    start = parse_start(m.get("start_date"))
+    if not start:
+        return True
+    return (day.isoformat(), SLOTS.index(slot)) >= (start["date"], SLOTS.index(start["slot"]))
+
+
 def active_week(m, today=None):
-    """La settimana (1 o 2) in corso, dalla data: le due si alternano, una a settimana, a partire da
-    rotation_start (o da un'ancora fissa). Con una sola settimana gestita è sempre la 1."""
+    """La settimana (1 o 2) in corso, dalla data: le due si alternano, una a settimana. Con start_date la 1
+    comincia il primo lunedì dall'inizio; senza, si conta da rotation_start (o da un'ancora fissa).
+    Con una sola settimana gestita è sempre la 1."""
     if m.get("weeks") != 2:
         return 1
     today = today or dt.date.today()
-    return 1 + ((monday(today) - rotation_anchor(m)).days // 7) % 2
+    start = start_day(m)
+    anchor = start + dt.timedelta(days=-start.weekday() % 7) if start else rotation_anchor(m)
+    return 1 + ((monday(today) - anchor).days // 7) % 2
+
+
+def week_monday(m, week, today=None):
+    """Il lunedì in cui si mangia quella settimana: quella corrente, o la prossima volta che capita.
+    Se la dieta non è ancora cominciata si parte dalla settimana dell'inizio."""
+    today = today or dt.date.today()
+    base = monday(max(today, start_day(m) or today))
+    if m.get("weeks") == 2 and week_of(week) != active_week(m, base):
+        base += dt.timedelta(days=7)
+    return base
+
+
+def next_meal(m, now=None):
+    """(data, voce del calendario) del prossimo pasto da fare, o None."""
+    now = now or dt.datetime.now()
+    first = max(now.date(), start_day(m) or now.date())
+    for offset in range(15):
+        day = first + dt.timedelta(days=offset)
+        for e in day_meals(m, day):
+            if day > now.date() or now.time() < SLOT_END[e["slot"]]:
+                return day, e
+    return None
+
+
+def current_range(m, today=None):
+    """Da lunedì a domenica della settimana in corso (dall'inizio della dieta, se comincia in quella settimana)."""
+    today = today or dt.date.today()
+    mon = monday(today)
+    return max(mon, start_day(m) or mon), mon + dt.timedelta(days=6)
+
+
+def shopping_range(m, first, last):
+    """Spesa di un intervallo di date, dal calendario: salta i pasti liberi e gli ingredienti che vengono dalle
+    preparazioni del weekend. Le preparazioni di una settimana si contano se l'intervallo ne comprende il primo
+    giorno (il lunedì, o l'inizio della dieta): si preparano prima della settimana."""
+    ids = {p["id"] for p in m["people"]}
+    tot = {}
+
+    def add(name, qty, unit, aisle):
+        if qty <= 0:
+            return
+        k = (key(name), unit)
+        if k not in tot:
+            tot[k] = {"name": name.strip(), "qty": 0.0, "unit": unit, "aisle": aisle}
+        tot[k]["qty"] += qty
+
+    day = first
+    while day <= last:
+        for e in day_meals(m, day):
+            if e["free"]:
+                continue
+            for ing in e["ingredients"]:
+                if not ing.get("batch"):
+                    add(ing["name"], sum(v for p, v in ing["qty"].items() if p in ids), ing["unit"], ing["aisle"])
+        week_start = max(monday(day), start_day(m) or monday(day))
+        if day == week_start:
+            for ing in week_batch(m, active_week(m, day)):
+                add(ing["name"], ing["qty"], ing["unit"], ing["aisle"])
+        day += dt.timedelta(days=1)
+    return _items(m, tot)
 
 
 def start_rotation(m, week, today=None):
@@ -178,7 +288,83 @@ def normalize(data):
         out["rotation_start"] = dt.date.fromisoformat(str(m.get("rotation_start") or "")).isoformat()
     except ValueError:
         out["rotation_start"] = ""
+    out["start_date"] = parse_start(m.get("start_date"))
+    out["calendar"] = _calendar(m.get("calendar"))
     return out
+
+
+def _calendar(raw):
+    """Calendario letto da file: solo date valide, voci con un momento valido."""
+    out = {}
+    for day, entries in (raw.items() if isinstance(raw, dict) else []):
+        try:
+            day = dt.date.fromisoformat(str(day)).isoformat()
+        except ValueError:
+            continue
+        out[day] = sorted((entry(e) for e in entries if isinstance(e, dict) and e.get("slot") in SLOTS),
+                          key=lambda e: SLOTS.index(e["slot"])) if isinstance(entries, list) else []
+    return out
+
+
+def entry(e):
+    """Una voce del calendario: un pasto di una data."""
+    out = {"slot": e["slot"], "dish": str(e.get("dish") or ""), "free": bool(e.get("free")),
+           "ingredients": [ingredient(i) for i in e.get("ingredients", []) if isinstance(i, dict) and i.get("name")],
+           "src": str(e.get("src") or ""), "manual": bool(e.get("manual"))}
+    if e.get("removed"):
+        out["removed"] = True
+        out["manual"] = True
+    return out
+
+
+def sync_calendar(m, today=None, ahead=CALENDAR_AHEAD):
+    """Genera ed estende il calendario dal modello; True se è cambiato qualcosa.
+    Giorni passati: restano come sono (se mancano si creano una volta dal modello). Da oggi in poi: le voci non
+    cambiate a mano si rifanno dal modello, quelle cambiate a mano restano."""
+    today = today or dt.date.today()
+    cal = m["calendar"]
+    before = json.dumps(cal, sort_keys=True)
+    start = start_day(m)
+    if start:
+        for day in [d for d in cal if d < start.isoformat()]:
+            del cal[day]  # prima dell'inizio della dieta non c'è niente
+    day, last = start or monday(today), monday(today + dt.timedelta(days=ahead)) + dt.timedelta(days=6)
+    while day <= last:
+        key, current = day.isoformat(), cal.get(day.isoformat())
+        if not (day < today and current is not None):  # il passato già fatto non si tocca
+            kept = [e for e in current or [] if e["manual"]]
+            taken = {e["slot"] for e in kept}
+            fresh = [{"slot": x["slot"], "dish": x["dish"], "free": x["free"], "src": x["id"], "manual": False,
+                      "ingredients": json.loads(json.dumps(x["ingredients"]))}
+                     for x in meals_for_day(m, day.weekday(), active_week(m, day), day) if x["slot"] not in taken]
+            new = sorted(kept + fresh, key=lambda e: SLOTS.index(e["slot"]))
+            if new or day < today:
+                cal[key] = new
+            else:
+                cal.pop(key, None)
+        day += dt.timedelta(days=1)
+    return json.dumps(cal, sort_keys=True) != before
+
+
+def day_meals(m, day):
+    """Le voci di una data, in ordine di pasto (senza quelle tolte a mano). `day` è una data."""
+    return [e for e in m["calendar"].get(day.isoformat(), []) if not e.get("removed")]
+
+
+def revert_day_meal(m, day, slot, today=None):
+    """Toglie la modifica a mano di quel pasto e lo rifà dal modello. True se c'era una modifica."""
+    cal = m["calendar"]
+    entries = cal.get(day.isoformat(), [])
+    left = [e for e in entries if not (e["slot"] == slot and e["manual"])]
+    if len(left) == len(entries):
+        return False
+    cal[day.isoformat()] = left
+    for x in meals_for_day(m, day.weekday(), active_week(m, day), day):
+        if x["slot"] == slot:
+            cal[day.isoformat()].append({"slot": slot, "dish": x["dish"], "free": x["free"], "src": x["id"],
+                                         "manual": False, "ingredients": json.loads(json.dumps(x["ingredients"]))})
+    cal[day.isoformat()].sort(key=lambda e: SLOTS.index(e["slot"]))
+    return True
 
 
 def violates_avoid(meal, avoid):
@@ -220,16 +406,18 @@ def key(name):
     return " ".join(str(name).casefold().split())
 
 
-def meals_for_day(m, day, week=1):
-    """Pasti di un giorno di una settimana, nell'ordine colazione, pranzo, spuntino, cena."""
-    meals = [x for x in week_meals(m, week) if day in x["days"]]
+def meals_for_day(m, day, week=1, date=None):
+    """Pasti di un giorno di una settimana, nell'ordine colazione, pranzo, spuntino, cena.
+    Con la data di quel giorno, quelli prima dell'inizio della dieta non ci sono."""
+    meals = [x for x in week_meals(m, week) if day in x["days"] and (date is None or started(m, date, x["slot"]))]
     return sorted(meals, key=lambda x: SLOTS.index(x["slot"]))
 
 
-def shopping(m, week=1):
+def shopping(m, week=1, monday_date=None):
     """Lista della spesa di una settimana: una voce per ingrediente (e unità), con il totale di tutte
     le persone e di tutti i giorni. Salta i pasti liberi e gli ingredienti che vengono dalle
-    preparazioni del weekend, aggiunge le preparazioni di quella settimana, arrotonda alle confezioni."""
+    preparazioni del weekend, aggiunge le preparazioni di quella settimana, arrotonda alle confezioni.
+    Con il lunedì di quella settimana, i giorni prima dell'inizio della dieta non si contano."""
     ids = {p["id"] for p in m["people"]}
     tot = {}
 
@@ -248,10 +436,17 @@ def shopping(m, week=1):
             if ing.get("batch"):
                 continue
             per_day = sum(v for p, v in ing["qty"].items() if p in ids)
-            add(ing["name"], per_day * len(meal["days"]), ing["unit"], ing["aisle"])
+            days = [d for d in meal["days"]
+                    if monday_date is None or started(m, monday_date + dt.timedelta(days=d), meal["slot"])]
+            add(ing["name"], per_day * len(days), ing["unit"], ing["aisle"])
     for ing in week_batch(m, week):
         add(ing["name"], ing["qty"], ing["unit"], ing["aisle"])
 
+    return _items(m, tot)
+
+
+def _items(m, tot):
+    """Voci della spesa dai totali: confezioni, «già in casa», ordine per reparto."""
     home = set(m["home"])
     items = []
     for (k, unit), it in tot.items():

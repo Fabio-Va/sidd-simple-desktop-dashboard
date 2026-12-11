@@ -4,6 +4,7 @@ Solo libreria standard, niente Qt. Ogni funzione sta nel registro TOOLS con una 
 parametri (stessa forma di un tool MCP), da cui nascono la riga di comando e, volendo, un server MCP.
 
     python sidd_api.py list-tools
+    python sidd_api.py close                             (chiude SiDD)
     python sidd_api.py call get_plan '{"day": "mon"}'
     python sidd_api.py call set_meal @meal.json          (testi lunghi o con virgolette: da file)
 
@@ -12,17 +13,20 @@ Le scritture sono atomiche (file temporaneo + replace, versione precedente in da
 capo se data.json cambia mentre le si prepara. SiDD, se è aperta, ricarica il file da sola.
 Variabile SIDD_DATA = percorso di un data.json di prova.
 """
+import datetime as dt
 import json
 import os
 import random
 import re
 import shutil
 import sys
+import time
 import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import datadir  # noqa: E402
 import meals  # noqa: E402
 
 PANELS = ["notes", "carousel", "calendar", "tasks", "meals", "weather", "market", "apps"]
@@ -44,6 +48,9 @@ class ApiError(Exception):
 def data_path():
     if os.environ.get("SIDD_DATA"):
         return Path(os.environ["SIDD_DATA"])
+    moved = datadir.override()  # sidd_dir.txt accanto al programma: cartella dati fuori da AppData
+    if moved:
+        return moved / "data.json"
     if sys.platform == "win32":
         base = Path(os.environ.get("APPDATA", Path.home() / "AppData/Roaming"))
     elif sys.platform == "darwin":
@@ -100,6 +107,9 @@ def tool(description, params=None, required=(), write=False):
     return wrap
 
 
+CURRENT_PATH = None  # il data.json della chiamata in corso
+
+
 def describe_tools():
     return [{"name": n, "description": t["description"], "inputSchema": t["inputSchema"], "writes": t["write"]}
             for n, t in TOOLS.items()]
@@ -117,7 +127,8 @@ def call(name, args=None, path=None):
     missing = [k for k in schema["required"] if k not in args]
     if missing:
         raise ApiError(f"{name}: missing parameters: {', '.join(missing)}")
-    path = path or data_path()
+    global CURRENT_PATH
+    path = CURRENT_PATH = path or data_path()
     for _ in range(4):
         data, stamp = load(path)
         result = t["fn"](data, **args)
@@ -128,10 +139,14 @@ def call(name, args=None, path=None):
 
 # ---------------------------------------------------------------- aiuti per i pasti
 def get_meals(data):
-    return meals.normalize(data.get("meals"))
+    """Il piano (modello) con il calendario aggiornato: si genera da solo, nei dati in memoria."""
+    m = meals.normalize(data.get("meals"))
+    meals.sync_calendar(m)
+    return m
 
 
 def put_meals(data, m):
+    meals.sync_calendar(m)  # cambiare il modello aggiorna i giorni da oggi in poi
     data["meals"] = m
 
 
@@ -220,9 +235,22 @@ def meal_view(meal, m):
                              **({"batch": True} if i.get("batch") else {})} for i in meal["ingredients"]]}
 
 
-def shopping_view(m, week=None):
-    week = week or meals.active_week(m)
-    items = meals.shopping(m, week)
+def parse_date(value, name="date"):
+    try:
+        return dt.date.fromisoformat(str(value))
+    except ValueError:
+        raise ApiError(f"Invalid {name} {value!r}: use YYYY-MM-DD")
+
+
+def shopping_view(m, week=None, first=None, last=None):
+    """Spesa di un intervallo di date del calendario o, con `week`, del modello di quella settimana."""
+    if first is not None:
+        items = meals.shopping_range(m, first, last)
+        head = {"from": first.isoformat(), "to": last.isoformat()}
+    else:
+        week = week or meals.active_week(m)
+        items = meals.shopping(m, week, meals.week_monday(m, week))
+        head = {"week": week}
     groups = []
     for a in meals.AISLES:
         rows = [it for it in items if it["aisle"] == a]
@@ -233,8 +261,22 @@ def shopping_view(m, week=None):
                  **({"packs": it["packs"], "pack_size": it["pack_size"]} if it.get("packs") else {})}
                 for it in rows]})
     text = meals.shopping_text(items, {a: AISLE_LABELS[a] for a in meals.AISLES}, "pack of")
-    return {"week": week, "groups": groups, "text": text, "items": sum(len(g["items"]) for g in groups),
+    return {**head, "groups": groups, "text": text, "items": sum(len(g["items"]) for g in groups),
             "at_home": sum(1 for it in items if it["home"])}
+
+
+def entry_view(e, m, day):
+    names = {p["id"]: p["name"] for p in m["people"]}
+    return {"slot": SLOT_LABELS.get(e["slot"], e["slot"]), "time": meals.SLOT_TIME[e["slot"]].strftime("%H:%M"),
+            "dish": e["dish"], "free": e["free"], "changed_by_hand": e["manual"],
+            "ingredients": [{"name": i["name"], "unit": i["unit"], "aisle": AISLE_LABELS.get(i["aisle"], i["aisle"]),
+                             "qty": {names[p]: v for p, v in i["qty"].items() if p in names},
+                             **({"batch": True} if i.get("batch") else {})} for i in e["ingredients"]]}
+
+
+def start_view(m):
+    start = m["start_date"]
+    return {"date": start["date"], "slot": SLOT_LABELS[start["slot"]]} if start else None
 
 
 def check_avoid(meal, m):
@@ -247,7 +289,9 @@ def check_avoid(meal, m):
 # ---------------------------------------------------------------- Meals
 @tool("Read the meal plan of one week of the rotation (default: the current week, worked out from the date): "
       "people, meals (with ids), that week's weekend prep, foods already at home, avoid list. "
-      "weeks says how many weeks the plan has (1 or 2); active_week is the one in progress today.",
+      "weeks says how many weeks the plan has (1 or 2); active_week is the one in progress today. "
+      "start_date is when the diet begins (or null); dates are the calendar days of the returned week. "
+      "All meals are listed, also those before the start (SiDD does not show them).",
       {"day": {"type": ["string", "integer"], "description": "only this day: mon..sun or 0..6"}, "week": WEEK})
 def get_plan(data, day=None, week=None):
     m = get_meals(data)
@@ -258,6 +302,9 @@ def get_plan(data, day=None, week=None):
     plan.sort(key=lambda x: (min(x["days"]), meals.SLOTS.index(x["slot"])))
     return {"ok": True, "weeks": m["weeks"], "week": week, "active_week": active,
             "rotation_start": m["rotation_start"] or meals.ROTATION_DEFAULT.isoformat(),
+            "start_date": start_view(m),
+            "dates": {DAY_LABELS[i]: (meals.week_monday(m, week) + dt.timedelta(days=i)).isoformat()
+                      for i in range(7)},
             "people": m["people"], "panel_visible": "meals" not in data.get("hidden", []),
             "meals": [meal_view(x, m) for x in plan],
             "weekend_prep": [{"name": i["name"], "qty": i["qty"], "unit": i["unit"],
@@ -389,12 +436,24 @@ def set_portion(data, person, ingredient, value, scope="all"):
     return {"ok": True, "changed": changed, "shopping_items": shopping_view(m)["items"]}
 
 
-@tool("The shopping list of one week, worked out from that week's meals and weekend prep: grouped by aisle, "
-      "rounded up to the pack size, with what is already at home marked. Default week: the current one. "
-      "Packs only: no prices.", {"week": WEEK})
-def get_shopping_list(data, week=None):
+@tool("The shopping list for a range of dates of the meal calendar (default: the current week), grouped by aisle, "
+      "rounded up to the pack size, with what is already at home marked. A week's weekend prep is counted when "
+      "the range includes the first day of that week. Packs only: no prices. With week (1 or 2) and no dates it "
+      "gives instead the list of that plan week, as in the model.",
+      {"from": {"type": "string", "description": "YYYY-MM-DD"}, "to": {"type": "string", "description": "YYYY-MM-DD, included"},
+       "week": WEEK})
+def get_shopping_list(data, week=None, **kw):
     m = get_meals(data)
-    return {"ok": True, **shopping_view(m, parse_week(week, meals.active_week(m)))}
+    a, b = kw.get("from"), kw.get("to")
+    if week is not None and (a or b):
+        raise ApiError("Use either week or from/to, not both")
+    if week is not None:
+        return {"ok": True, **shopping_view(m, parse_week(week, None))}
+    first, last = meals.current_range(m)
+    first, last = parse_date(a, "from") if a else first, parse_date(b, "to") if b else last
+    if last < first or (last - first).days > 99:
+        raise ApiError("The range must be 1 to 100 days, from <= to")
+    return {"ok": True, **shopping_view(m, first=first, last=last)}
 
 
 @tool("How many weeks the plan has: 1, or 2 in rotation (the current week alternates by date). Data of week 2 is "
@@ -412,9 +471,98 @@ def set_weeks(data, weeks):
       "one). Only matters with 2 weeks.", {"week": WEEK}, ["week"], write=True)
 def set_rotation(data, week):
     m = get_meals(data)
+    if m["start_date"]:
+        raise ApiError("The rotation is counted from start_date: change it with set_start_date")
     start = meals.start_rotation(m, parse_week(week, 1))
     put_meals(data, m)
     return {"ok": True, "rotation_start": start, "active_week": meals.active_week(m)}
+
+
+@tool("The meal calendar, day by day, for a range of dates (default: the current week, max 100 days). It is built "
+      "from the plan (the model) following the rotation and starting at start_date, and extends itself. "
+      "changed_by_hand marks meals changed for that date only. Days before start_date have no meals.",
+      {"from": {"type": "string", "description": "YYYY-MM-DD (default: Monday of this week)"},
+       "to": {"type": "string", "description": "YYYY-MM-DD, included (default: 6 days after from)"}})
+def get_calendar(data, **kw):
+    m = get_meals(data)
+    a, b = kw.get("from"), kw.get("to")
+    first = parse_date(a, "from") if a else meals.monday(dt.date.today())
+    last = parse_date(b, "to") if b else first + dt.timedelta(days=6)
+    if last < first or (last - first).days > 99:
+        raise ApiError("The range must be 1 to 100 days, from <= to")
+    days, today = [], dt.date.today()
+    for n in range((last - first).days + 1):
+        day = first + dt.timedelta(days=n)
+        days.append({"date": day.isoformat(), "weekday": DAY_LABELS[day.weekday()], "today": day == today,
+                     "rotation_week": meals.active_week(m, day),
+                     "meals": [entry_view(e, m, day) for e in meals.day_meals(m, day)]})
+    return {"ok": True, "from": first.isoformat(), "to": last.isoformat(), "start_date": start_view(m),
+            "days": days}
+
+
+@tool("Change the meal of one date and slot, only for that day (the plan/model is untouched and the day is "
+      "marked changed_by_hand, so later plan changes do not overwrite it). meal has dish, free and ingredients "
+      "like set_meal (no days/slot/week); meal null or omitted = nothing at that meal on that date. "
+      "Refused if it contains a food on the avoid list or the date is before start_date.",
+      {"date": {"type": "string", "description": "YYYY-MM-DD"},
+       "slot": {"type": "string", "enum": list(SLOT_ALIASES)},
+       "meal": {"type": ["object", "null"], "description": "{dish, free, ingredients: [...]} as in set_meal"}},
+      ["date", "slot"], write=True)
+def set_day_meal(data, date, slot, meal=None):
+    m = get_meals(data)
+    day, slot_key = parse_date(date), parse_slot(slot)
+    start = meals.start_day(m)
+    if start and day < start:
+        raise ApiError(f"{day.isoformat()} is before the start of the diet ({start.isoformat()})")
+    if meal is None:
+        new = {"slot": slot_key, "dish": "", "free": False, "ingredients": [], "src": "", "manual": True,
+               "removed": True}
+    else:
+        if not isinstance(meal, dict):
+            raise ApiError("meal must be an object or null")
+        dish = str(meal.get("dish") or "")
+        new = {"slot": slot_key, "dish": dish, "free": bool(meal.get("free")), "src": "", "manual": True,
+               "ingredients": [parse_ingredient(i, m, f"meal «{dish}»") for i in meal.get("ingredients", [])]}
+        check_avoid(new, m)
+    entries = [e for e in m["calendar"].get(day.isoformat(), []) if e["slot"] != slot_key] + [new]
+    m["calendar"][day.isoformat()] = sorted(entries, key=lambda e: meals.SLOTS.index(e["slot"]))
+    put_meals(data, m)
+    return {"ok": True, "date": day.isoformat(), "slot": SLOT_LABELS[slot_key],
+            "meal": None if meal is None else entry_view(new, m, day)}
+
+
+@tool("Undo the change made by hand to one date and slot: the meal goes back to what the plan (model) says.",
+      {"date": {"type": "string", "description": "YYYY-MM-DD"}, "slot": {"type": "string", "enum": list(SLOT_ALIASES)}},
+      ["date", "slot"], write=True)
+def clear_day_meal(data, date, slot):
+    m = get_meals(data)
+    day, slot_key = parse_date(date), parse_slot(slot)
+    if not meals.revert_day_meal(m, day, slot_key):
+        raise ApiError(f"{day.isoformat()} {SLOT_LABELS[slot_key]} was not changed by hand")
+    put_meals(data, m)
+    back = next((e for e in meals.day_meals(m, day) if e["slot"] == slot_key), None)
+    return {"ok": True, "date": day.isoformat(), "slot": SLOT_LABELS[slot_key],
+            "meal": None if back is None else entry_view(back, m, day)}
+
+
+@tool("Say when the diet begins: date and first meal. Rotation weeks are then counted from there (week 1 starts "
+      "on the first Monday on or after the date; the days before that Monday are week 2), and meals before the "
+      "start are not shown or bought. Omit date to remove it.",
+      {"date": {"type": "string", "description": "YYYY-MM-DD"},
+       "slot": {"type": "string", "enum": list(SLOT_ALIASES), "description": "first meal (default breakfast)"}},
+      write=True)
+def set_start_date(data, date=None, slot=None):
+    m = get_meals(data)
+    if date:
+        try:
+            day = dt.date.fromisoformat(str(date))
+        except ValueError:
+            raise ApiError(f"Invalid date {date!r}: use YYYY-MM-DD")
+        m["start_date"] = {"date": day.isoformat(), "slot": parse_slot(slot or "colazione")}
+    else:
+        m["start_date"] = None
+    put_meals(data, m)
+    return {"ok": True, "start_date": start_view(m), "active_week": meals.active_week(m)}
 
 
 @tool("Copy all meals and the weekend prep of one week into the other (new ids), to start a rotation from a "
@@ -949,11 +1097,29 @@ panel_tool(False)
 
 
 # ---------------------------------------------------------------- riga di comando
+# ---------------------------------------------------------------- programma
+@tool("Close the SiDD program if it is running: it saves and quits by itself. closed is true once it has exited.")
+def close(data):
+    folder = CURRENT_PATH.parent
+    lock, flag = folder / "sidd.lock", folder / "chiudi"
+    if not lock.exists():
+        return {"ok": True, "was_running": False, "closed": True}
+    flag.write_text("", encoding="utf-8")
+    for _ in range(100):  # SiDD si accorge del file entro un secondo
+        if not lock.exists():
+            return {"ok": True, "was_running": True, "closed": True}
+        time.sleep(0.1)
+    flag.unlink(missing_ok=True)
+    return {"ok": True, "was_running": True, "closed": False}
+
+
 def main(argv):
     if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
         sys.stdout.reconfigure(encoding="utf-8")
     try:
-        if len(argv) >= 1 and argv[0] == "list-tools":
+        if argv == ["close"]:
+            out = call("close")
+        elif len(argv) >= 1 and argv[0] == "list-tools":
             out = {"ok": True, "tools": describe_tools()}
         elif len(argv) >= 2 and argv[0] == "call":
             raw = argv[2] if len(argv) > 2 else "{}"
