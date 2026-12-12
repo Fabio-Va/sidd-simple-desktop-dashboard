@@ -31,7 +31,7 @@ def keep(entry):
 a = Analysis(
     [os.path.join(HERE, "sidd.py")],
     pathex=[HERE],
-    datas=collect_data_files("icalendar"),
+    datas=collect_data_files("icalendar") + [(os.path.join(HERE, "icon.ico"), ".")],
     hiddenimports=collect_submodules("recurring_ical_events"),
     excludes=EXCLUDES,
     noarchive=False,

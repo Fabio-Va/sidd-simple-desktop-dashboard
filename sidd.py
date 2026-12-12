@@ -1533,6 +1533,11 @@ def app_dir():
     return Path(__file__).resolve().parent
 
 
+def window_icon():
+    """L'icona di SiDD (icon.ico), dentro l'exe o accanto a sidd.py."""
+    return QIcon(str(Path(getattr(sys, "_MEIPASS", app_dir())) / "icon.ico"))
+
+
 def load_local_config():
     """config.local.json (facoltativo, non va su git): app personali e percorsi di questo PC.
     Vedi config.example.json."""
@@ -5754,6 +5759,7 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName("")
+    app.setWindowIcon(window_icon())  # barra del titolo e barra delle applicazioni di ogni finestra e popup
     global T, ERROR_LOG
     data_dir = data_folder()
     data_dir.mkdir(parents=True, exist_ok=True)
