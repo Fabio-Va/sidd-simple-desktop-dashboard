@@ -370,6 +370,40 @@ class Weeks(Base):
         self.assertEqual((shop["from"], shop["to"]), (d, d))
         self.fails("get_shopping_list", "either week or", week=1, **{"from": d})
 
+    def test_calories_on_model_and_dates(self):
+        import datetime as dt
+        m = self.model()
+        m["plan"][1]["kcal"] = {"a": 600.0}
+        today = dt.date(2026, 12, 15)
+        meals.sync_calendar(m, today)
+        self.assertEqual(m["calendar"]["2026-12-21"][0]["kcal"], {"a": 600.0})    # dal modello
+        entry = m["calendar"]["2026-12-17"][0]
+        entry["kcal"], entry["kcal_own"] = {"a": 555.0}, True
+        meals.sync_calendar(m, today)
+        self.assertEqual(meals.normalize(m)["calendar"]["2026-12-17"][0]["kcal"], {"a": 555.0})   # segnate sulla data
+        next(x for x in m["plan"] if x["id"] == "a")["dish"] = "altro piatto"
+        meals.sync_calendar(m, today)
+        self.assertNotIn("kcal", m["calendar"]["2026-12-17"][0])                  # piatto cambiato: non valgono più
+
+    def test_calorie_tools(self):
+        import datetime as dt
+        today = dt.date.today().isoformat()
+        for slot in ("lunch", "dinner"):
+            self.call("set_day_meal", date=today, slot=slot, meal={"dish": slot, "ingredients": []})
+        self.call("set_calories", items=[{"date": today, "slot": "lunch", "kcal": {"Io": 700}}])
+        day = self.call("calorie_count", **{"from": today, "to": today})["days"][0]
+        self.assertEqual(day["total"], {"Io": 700})
+        self.assertEqual(day["missing"], len(day["meals"]) - 1)
+        mid = self.call("get_plan", week=1)["meals"][0]["id"]
+        self.call("set_calories", items=[{"meal_id": mid, "kcal": {"Io": 500, "Mamma": 400}}])
+        plan = self.call("get_plan", week=1)["meals"]
+        self.assertEqual(next(x for x in plan if x["id"] == mid)["kcal"], {"Io": 500, "Mamma": 400})
+        self.fails("set_calories", "either meal_id", items=[{"kcal": {"Io": 1}}])
+        self.fails("set_calories", "person", items=[{"meal_id": mid, "kcal": 300}])
+        self.fails("set_calories", "between", items=[{"meal_id": mid, "kcal": {"Io": -1}}])
+        self.call("set_calories", items=[{"date": today, "slot": "lunch", "kcal": None}])
+        self.assertEqual(self.call("calorie_count", **{"from": today, "to": today})["days"][0]["total"], {})
+
     def test_set_start_date(self):
         self.call("set_weeks", weeks=2)
         r = self.call("set_start_date", date="2026-12-10", slot="dinner")

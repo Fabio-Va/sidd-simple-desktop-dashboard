@@ -112,6 +112,7 @@ notes, calendar, tasks, the weather, the markets and your favourite apps one gla
 ### Privacy
 - Everything stays on your PC in `%APPDATA%\SiDD\data.json` (settings → "Data folder")
 - The meal plan can be tied to the calendar with a diet start (date and first meal, `set_start_date`): the two rotation weeks are counted from there (week 1 begins on the first Monday on or after it), meals before the start are neither shown nor bought, and the panel shows each day's date, marks today and the next meal
+- **Calories**: an agent records them with `set_calories` (on a plan meal or on the meal of one date) and reads them with `calorie_count` (per meal, per day, what is still missing); the panel shows them on each meal and as the day's total. SiDD does not estimate them itself
 - `python sidd_api.py close` closes a running SiDD (it saves first)
 - To keep the data somewhere else, put the folder path in a `sidd_dir.txt` next to `SiDD.exe` (and `sidd_api.py`). Needed when a packaged app such as Claude for Windows sees its own private `%APPDATA%`: agents would write there and SiDD would never see it
 - The only connections are to Google Calendar (your iCal address), Open-Meteo (weather for the location you set), Yahoo Finance/Stooq (market data), the GitHub API (update check), the sites you add as app links (once, to get their icon), Wikipedia (only if you switch on carousel posters: the movie titles taken from your file names) and, only when you send a bug report, the report form service

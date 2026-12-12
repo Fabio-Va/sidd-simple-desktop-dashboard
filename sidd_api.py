@@ -226,9 +226,29 @@ def parse_week(week, default):
     return int(week)
 
 
+def kcal_view(kcal, m):
+    return {p["name"]: round(kcal[p["id"]]) for p in m["people"] if p["id"] in kcal}
+
+
+def parse_kcal(value, m):
+    """{id: kcal} da un numero (solo con una persona) o da {nome o id: kcal}."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if len(m["people"]) != 1:
+            raise ApiError("More than one person eats: give kcal as {person: amount}")
+        value = {m["people"][0]["id"]: value}
+    if not isinstance(value, dict) or not value:
+        raise ApiError("kcal must be a number or {person: amount}")
+    out = {}
+    for who, v in value.items():
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v < 20000:
+            raise ApiError(f"kcal for {who} must be a number between 0 and 20000")
+        out[find_person(m, who)["id"]] = float(v)
+    return out
+
+
 def meal_view(meal, m):
     names = {p["id"]: p["name"] for p in m["people"]}
-    return {"id": meal["id"], "week": meal["week"], "days": [DAY_LABELS[d] for d in meal["days"]],
+    return {**({"kcal": kcal_view(meal["kcal"], m)} if meal.get("kcal") else {}),"id": meal["id"], "week": meal["week"], "days": [DAY_LABELS[d] for d in meal["days"]],
             "slot": SLOT_LABELS.get(meal["slot"], meal["slot"]), "dish": meal["dish"], "free": meal["free"],
             "ingredients": [{"name": i["name"], "unit": i["unit"], "aisle": AISLE_LABELS.get(i["aisle"], i["aisle"]),
                              "qty": {names[p]: v for p, v in i["qty"].items() if p in names},
@@ -267,7 +287,8 @@ def shopping_view(m, week=None, first=None, last=None):
 
 def entry_view(e, m, day):
     names = {p["id"]: p["name"] for p in m["people"]}
-    return {"slot": SLOT_LABELS.get(e["slot"], e["slot"]), "time": meals.SLOT_TIME[e["slot"]].strftime("%H:%M"),
+    return {**({"kcal": kcal_view(e["kcal"], m)} if e.get("kcal") else {}),
+            "slot": SLOT_LABELS.get(e["slot"], e["slot"]), "time": meals.SLOT_TIME[e["slot"]].strftime("%H:%M"),
             "dish": e["dish"], "free": e["free"], "changed_by_hand": e["manual"],
             "ingredients": [{"name": i["name"], "unit": i["unit"], "aisle": AISLE_LABELS.get(i["aisle"], i["aisle"]),
                              "qty": {names[p]: v for p, v in i["qty"].items() if p in names},
@@ -348,6 +369,8 @@ def set_meal(data, meal, week=None):
            "slot": parse_slot(meal.get("slot")), "dish": dish, "free": bool(meal.get("free")),
            "ingredients": [parse_ingredient(i, m, f"meal «{dish}»") for i in meal.get("ingredients", [])]}
     check_avoid(new, m)
+    if meal.get("kcal") is not None:
+        new["kcal"] = parse_kcal(meal["kcal"], m)
     if idx is None:
         m["plan"].append(new)
     else:
@@ -429,6 +452,8 @@ def set_portion(data, person, ingredient, value, scope="all"):
             if meals.key(ing["name"]) == k:
                 old = ing["qty"].get(pid, 0.0)
                 ing["qty"][pid] = max(0.0, old + amount if relative else amount)
+                if ing["qty"][pid] != old:
+                    meal.get("kcal", {}).pop(pid, None)  # porzione cambiata: le calorie di prima non valgono più
                 changed.append({"meal": meal["id"], "dish": meal["dish"], "was": old, "now": ing["qty"][pid]})
     if not changed:
         raise ApiError(f"No ingredient named {ingredient!r} " + ("in the plan" if only is None else f"in meal {only}"))
@@ -524,6 +549,8 @@ def set_day_meal(data, date, slot, meal=None):
         new = {"slot": slot_key, "dish": dish, "free": bool(meal.get("free")), "src": "", "manual": True,
                "ingredients": [parse_ingredient(i, m, f"meal «{dish}»") for i in meal.get("ingredients", [])]}
         check_avoid(new, m)
+        if meal.get("kcal") is not None:
+            new["kcal"], new["kcal_own"] = parse_kcal(meal["kcal"], m), True
     entries = [e for e in m["calendar"].get(day.isoformat(), []) if e["slot"] != slot_key] + [new]
     m["calendar"][day.isoformat()] = sorted(entries, key=lambda e: meals.SLOTS.index(e["slot"]))
     put_meals(data, m)
@@ -543,6 +570,66 @@ def clear_day_meal(data, date, slot):
     back = next((e for e in meals.day_meals(m, day) if e["slot"] == slot_key), None)
     return {"ok": True, "date": day.isoformat(), "slot": SLOT_LABELS[slot_key],
             "meal": None if back is None else entry_view(back, m, day)}
+
+
+@tool("Record the calories of meals (estimated by whoever makes the diet). Each item is {kcal, meal_id} for a meal "
+      "of the plan/model (it shows on every later day of that meal) or {kcal, date, slot} for the meal of one date "
+      "(past dates too; it stays until that day's dish or portions change). kcal is {person: amount}, or a number "
+      "when only one person eats; null removes it. All items are saved, or none.",
+      {"items": {"type": "array", "items": {"type": "object", "properties": {
+          "kcal": {"type": ["number", "object", "null"]}, "meal_id": {"type": "string"},
+          "date": {"type": "string", "description": "YYYY-MM-DD"},
+          "slot": {"type": "string", "enum": list(SLOT_ALIASES)}}}}}, ["items"], write=True)
+def set_calories(data, items):
+    m = get_meals(data)
+    if not isinstance(items, list) or not items:
+        raise ApiError("items must be a non-empty list")
+    for n, item in enumerate(items, 1):
+        if not isinstance(item, dict) or "kcal" not in item:
+            raise ApiError(f"item {n}: needs kcal and meal_id, or date and slot")
+        kcal = None if item["kcal"] is None else parse_kcal(item["kcal"], m)
+        if item.get("meal_id") and not (item.get("date") or item.get("slot")):
+            target = next((x for x in m["plan"] if x["id"] == item["meal_id"]), None)
+            if target is None:
+                raise ApiError(f"item {n}: no meal with id {item['meal_id']}. Use get_plan to see the ids.")
+            own = {}
+        elif item.get("date") and item.get("slot") and not item.get("meal_id"):
+            day, slot = parse_date(item["date"]), parse_slot(item["slot"])
+            target = next((e for e in meals.day_meals(m, day) if e["slot"] == slot), None)
+            if target is None:
+                raise ApiError(f"item {n}: no meal at {SLOT_LABELS[slot]} on {day.isoformat()} in the calendar")
+            own = {"kcal_own": True}
+        else:
+            raise ApiError(f"item {n}: give either meal_id, or date and slot")
+        target.pop("kcal", None)
+        target.pop("kcal_own", None)
+        if kcal:
+            target.update(kcal=kcal, **own)
+    put_meals(data, m)
+    return {"ok": True, "saved": len(items)}
+
+
+@tool("Calorie count of the meal calendar for a range of dates (default: the current week): each meal with its "
+      "recorded kcal (null = not recorded), the total of each day per person and how many meals still miss it.",
+      {"from": {"type": "string", "description": "YYYY-MM-DD"},
+       "to": {"type": "string", "description": "YYYY-MM-DD, included"}})
+def calorie_count(data, **kw):
+    m = get_meals(data)
+    a, b = kw.get("from"), kw.get("to")
+    first = parse_date(a, "from") if a else meals.monday(dt.date.today())
+    last = parse_date(b, "to") if b else first + dt.timedelta(days=6)
+    if last < first or (last - first).days > 99:
+        raise ApiError("The range must be 1 to 100 days, from <= to")
+    days, missing = [], 0
+    for n in range((last - first).days + 1):
+        day = first + dt.timedelta(days=n)
+        entries = meals.day_meals(m, day)
+        lacking = sum(1 for e in entries if not e.get("kcal"))
+        missing += lacking
+        days.append({"date": day.isoformat(), "total": kcal_view(meals.day_calories(entries), m), "missing": lacking,
+                     "meals": [{"slot": SLOT_LABELS[e["slot"]], "dish": e["dish"],
+                                "kcal": kcal_view(e["kcal"], m) if e.get("kcal") else None} for e in entries]})
+    return {"ok": True, "from": first.isoformat(), "to": last.isoformat(), "missing": missing, "days": days}
 
 
 @tool("Say when the diet begins: date and first meal. Rotation weeks are then counted from there (week 1 starts "

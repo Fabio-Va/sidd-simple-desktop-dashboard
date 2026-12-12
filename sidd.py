@@ -3068,6 +3068,9 @@ class MealCard(QFrame):
             text += " · " + _("PROSSIMO")
         if edited:
             text += " · ✎ " + _("MODIFICATO")
+        kcal = meal.get("kcal", {})
+        if kcal:
+            text += " · " + "/".join(f"{kcal.get(p['id'], 0):.0f}" if p["id"] in kcal else "–" for p in people) + " kcal"
         slot = label(text, "status")
         slot.setStyleSheet("font-weight:600; letter-spacing:0.5px;")
         titles.addWidget(slot)
@@ -3240,10 +3243,14 @@ class MealDialog(QDialog):
     def result_meal(self):
         days = [i for i, cb in enumerate(self.day_cbs) if cb.isChecked()]
         slot = next((k for k, b in self.slot_btns.items() if b.isChecked()), "pranzo")
+        ingredients = self.ingredients()
+        base = dict(self.meal)
+        if (base.get("ingredients"), base.get("free")) != (ingredients, self.free.isChecked()):
+            base.pop("kcal", None)  # porzioni cambiate: le calorie di prima non valgono più
         if self.day_mode:
             return {"slot": slot, "dish": self.dish.text().strip(), "free": self.free.isChecked(),
-                    "ingredients": self.ingredients()}
-        return {**self.meal, "id": self.meal.get("id") or uuid.uuid4().hex[:10], "days": days, "slot": slot,
+                    "ingredients": ingredients, **({"kcal": base["kcal"]} if base.get("kcal") else {})}
+        return {**base, "id": self.meal.get("id") or uuid.uuid4().hex[:10], "days": days, "slot": slot,
                 "dish": self.dish.text().strip(), "free": self.free.isChecked(), "ingredients": self.ingredients()}
 
     def accept(self):
@@ -3473,6 +3480,9 @@ class MealsPanel(Panel):
             d = self.date
             name = _("Oggi") if d == dt.date.today() else day_name(d.weekday(), short=False).capitalize()
             parts.append(f"{name} {IT.toString(QDate(d.year, d.month, d.day), 'd MMM')}")
+            total = meals.day_calories(meals.day_meals(self.m, d))
+            if total:  # solo le calorie segnate
+                parts.append("/".join(f"{total[p['id']]:.0f}" for p in self.m["people"] if p["id"] in total) + " kcal")
         self.set_status(" · ".join(parts))
 
     def meal_tip(self, meal):
@@ -3623,7 +3633,8 @@ class MealsPanel(Panel):
         dlg = MealDialog(self, self.m["people"], base, avoid=self.m.get("avoid", []), day_mode=True, fixed_slot=bool(e))
         if dlg.exec() == QDialog.Accepted:
             r = dlg.result_meal()
-            self.put_entry({"slot": r["slot"], "dish": r["dish"], "free": r["free"], "ingredients": r["ingredients"]})
+            self.put_entry({"slot": r["slot"], "dish": r["dish"], "free": r["free"], "ingredients": r["ingredients"],
+                            **({"kcal": r["kcal"], "kcal_own": True} if r.get("kcal") else {})})
 
     def _model_meal(self, slot):
         e = self._entry(slot)

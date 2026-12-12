@@ -34,6 +34,9 @@ Si genera da start_date (o dal lunedì di oggi) seguendo l'alternanza, almeno 4 
 solo (sync_calendar). I giorni passati restano com'erano; cambiare il modello aggiorna i giorni da oggi in poi
 tranne le voci "manual" (cambiate a mano per quella data, anche «niente», "removed": true).
 
+Un pasto (del modello o di una data) può avere "kcal": {"a": 620, "b": 480}, le calorie per persona stimate da chi
+prepara la dieta. Quelle segnate su una data ("kcal_own") restano finché il piatto di quella data non cambia.
+
 Con "start_date" il piano è legato al calendario: le settimane si contano da lì (rotation_start non conta più),
 la settimana 1 comincia il primo lunedì da quella data (se si inizia a metà settimana, quei primi giorni sono
 la coda della 2) e i pasti prima dell'inizio non si vedono né entrano nella spesa.
@@ -270,7 +273,9 @@ def normalize(data):
         days = [d for d in meal.get("days", []) if isinstance(d, int) and 0 <= d <= 6]
         if not days:
             continue
+        kcal = calories(meal.get("kcal"))
         out["plan"].append({
+            **({"kcal": kcal} if kcal else {}),
             "id": str(meal.get("id") or ""), "week": week_of(meal.get("week")), "days": sorted(set(days)),
             "slot": meal.get("slot") if meal.get("slot") in SLOTS else "pranzo",
             "dish": str(meal.get("dish") or ""), "free": bool(meal.get("free")),
@@ -314,7 +319,39 @@ def entry(e):
     if e.get("removed"):
         out["removed"] = True
         out["manual"] = True
+    if calories(e.get("kcal")):
+        out["kcal"] = calories(e["kcal"])
+        if e.get("kcal_own"):
+            out["kcal_own"] = True
     return out
+
+
+def calories(value):
+    """{id persona: kcal} con i soli valori sensati."""
+    return {str(k): _num(v) for k, v in value.items() if 0 < _num(v) < math.inf} if isinstance(value, dict) else {}
+
+
+def from_model(meal):
+    """La voce di calendario di un pasto del modello."""
+    out = {"slot": meal["slot"], "dish": meal["dish"], "free": meal["free"], "src": meal["id"], "manual": False,
+           "ingredients": json.loads(json.dumps(meal["ingredients"]))}
+    if meal.get("kcal"):
+        out["kcal"] = dict(meal["kcal"])
+    return out
+
+
+def same_food(a, b):
+    """True se due voci sono lo stesso piatto con le stesse porzioni (le calorie segnate valgono ancora)."""
+    return (a["dish"], a["free"], a["ingredients"]) == (b["dish"], b["free"], b["ingredients"])
+
+
+def day_calories(entries):
+    """Totale per persona delle calorie segnate nei pasti di un giorno."""
+    total = {}
+    for e in entries:
+        for p, v in e.get("kcal", {}).items():
+            total[p] = total.get(p, 0.0) + v
+    return total
 
 
 def sync_calendar(m, today=None, ahead=CALENDAR_AHEAD):
@@ -334,9 +371,13 @@ def sync_calendar(m, today=None, ahead=CALENDAR_AHEAD):
         if not (day < today and current is not None):  # il passato già fatto non si tocca
             kept = [e for e in current or [] if e["manual"]]
             taken = {e["slot"] for e in kept}
-            fresh = [{"slot": x["slot"], "dish": x["dish"], "free": x["free"], "src": x["id"], "manual": False,
-                      "ingredients": json.loads(json.dumps(x["ingredients"]))}
-                     for x in meals_for_day(m, day.weekday(), active_week(m, day), day) if x["slot"] not in taken]
+            fresh = [from_model(x) for x in meals_for_day(m, day.weekday(), active_week(m, day), day)
+                     if x["slot"] not in taken]
+            noted = {e["slot"]: e for e in current or [] if e.get("kcal_own")}
+            for f in fresh:  # le calorie segnate per questa data restano, se il piatto è lo stesso
+                old = noted.get(f["slot"])
+                if old and same_food(old, f):
+                    f["kcal"], f["kcal_own"] = old["kcal"], True
             new = sorted(kept + fresh, key=lambda e: SLOTS.index(e["slot"]))
             if new or day < today:
                 cal[key] = new
@@ -361,8 +402,7 @@ def revert_day_meal(m, day, slot, today=None):
     cal[day.isoformat()] = left
     for x in meals_for_day(m, day.weekday(), active_week(m, day), day):
         if x["slot"] == slot:
-            cal[day.isoformat()].append({"slot": slot, "dish": x["dish"], "free": x["free"], "src": x["id"],
-                                         "manual": False, "ingredients": json.loads(json.dumps(x["ingredients"]))})
+            cal[day.isoformat()].append(from_model(x))
     cal[day.isoformat()].sort(key=lambda e: SLOTS.index(e["slot"]))
     return True
 
