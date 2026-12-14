@@ -542,6 +542,7 @@ class Store:
         self.on_external = None
         (self.dir / "chiudi").unlink(missing_ok=True)  # richiesta di chiusura rimasta da prima: non vale più
         self._own_mtime = self._mtime()
+        self._base = self._copy(self.data)  # com'è il file: serve a capire cosa ha cambiato SiDD e cosa altri
         self._watch = QFileSystemWatcher([str(self.dir)])
         self._watch.directoryChanged.connect(lambda _p: self._check_timer.start())
         self._check_timer = QTimer(singleShot=True, interval=300)  # aspetto che chi scrive abbia finito
@@ -571,18 +572,34 @@ class Store:
                 pass
             if self.on_external:
                 self.on_external("calendar")
+        if not self.locked:
+            self._take_external()
+
+    @staticmethod
+    def _copy(data):
+        return json.loads(json.dumps(data))
+
+    def _take_external(self):
+        """Se il file è cambiato da fuori lo rilegge, tenendo le modifiche di SiDD non ancora scritte che non lo
+        toccano. False se c'è una versione nuova ma adesso non si riesce a leggere."""
         m = self._mtime()
-        if m is None or m == self._own_mtime or self.locked:
-            return
+        if m is None or m == self._own_mtime:
+            return True
         loaded = self._read(self.path, tries=4)
         if not isinstance(loaded, dict):
-            return  # ancora a metà scrittura: riprovo al prossimo cambiamento
+            return loaded == "corrupt"  # rovinato: lo riscrivo; bloccato o a metà: riprovo
+        theirs = self._copy(self.DEFAULTS)
+        theirs.update(loaded)
+        self.data = datadir.merge(self._base, self._copy(self.data), theirs)
+        self._base = theirs
         self._own_mtime = m
-        self._timer.stop()  # vince la versione scritta da fuori
-        self.data = json.loads(json.dumps(self.DEFAULTS))
-        self.data.update(loaded)
+        if self.data == theirs:
+            self._timer.stop()  # di mio non c'è più niente da scrivere
+        else:
+            self._timer.start()
         if self.on_external:
             self.on_external("data")
+        return True
 
     def _set_aside(self):
         try:
@@ -615,15 +632,25 @@ class Store:
     def save_now(self):
         if self.locked:
             return
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.data, ensure_ascii=False, indent=2), encoding="utf-8")
-        if self.path.exists():
-            try:
-                shutil.copyfile(self.path, self.bak)
-            except OSError:
-                pass
-        tmp.replace(self.path)
-        self._own_mtime = self._mtime()
+        try:
+            with datadir.writing(self.path):  # sidd_api non scrive finché non ho finito
+                # qualcun altro (le skill, sidd_api) può aver cambiato il file e non l'ho ancora riletto
+                if not self._take_external():
+                    self._timer.start()  # riprovo tra poco, senza coprire la sua versione
+                    return
+                self._timer.stop()
+                tmp = self.path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(self.data, ensure_ascii=False, indent=2), encoding="utf-8")
+                if self.path.exists():
+                    try:
+                        shutil.copyfile(self.path, self.bak)
+                    except OSError:
+                        pass
+                datadir.replace(tmp, self.path)
+                self._own_mtime = self._mtime()
+                self._base = self._copy(self.data)
+        except (TimeoutError, PermissionError):
+            self._timer.start()  # file occupato: riprovo tra poco
 
 
 # ---------------------------------------------------------------- lavori in background
@@ -1447,7 +1474,7 @@ class TabBar(QTabBar):
         e.ignore()
 
 
-GLYPH_BUTTONS = {"+": "plus", "↻": "refresh", "✕": "close"}  # testo → simbolo disegnato, al centro
+GLYPH_BUTTONS = {"+": "plus", "↻": "refresh", "✕": "close", "‹": "left", "›": "right"}  # testo → simbolo disegnato, al centro
 
 
 def round_icon(kind):
@@ -2971,7 +2998,8 @@ class TasksPanel(Panel):
 
 
 # ---------------------------------------------------------------- pasti (piano settimanale e spesa)
-SLOT_NAMES = {"colazione": "Colazione", "pranzo": "Pranzo", "spuntino": "Spuntino", "cena": "Cena"}
+SLOT_NAMES = {"colazione": "Colazione", "pranzo": "Pranzo", "spuntino": "Spuntino", "cena": "Cena",
+              "secondo_spuntino": "Secondo spuntino"}
 AISLE_NAMES = {"verdura": "Verdura", "frutta": "Frutta", "carne_pesce": "Carne e pesce", "frigo": "Frigo",
                "dispensa": "Dispensa", "surgelati": "Surgelati", "altro": "Altro"}
 
@@ -3282,7 +3310,7 @@ class MealsPanel(Panel):
         self.store, self.t = store, theme
         store.data["meals"] = meals.normalize(store.data.get("meals"))
         self.sync()
-        today = dt.date.today()
+        today = meals.food_day(self.m)
         self.date = max(today, meals.start_day(self.m) or today)  # il giorno che si guarda
         self.custom = None  # intervallo della spesa scelto a mano (da, a); None = la settimana che si vede
         self._clock = (today, None)  # giorno e prossimo pasto disegnati
@@ -3300,13 +3328,14 @@ class MealsPanel(Panel):
         nr = QHBoxLayout(self.nav_row)
         nr.setContentsMargins(0, 0, 0, 0)
         nr.setSpacing(4)
-        self.prev_btn = small_button("‹", _("Settimana precedente"), lambda: self.go_week(-1), "quiet")
-        self.next_btn = small_button("›", _("Settimana successiva"), lambda: self.go_week(1), "quiet")
+        self.prev_btn = small_button("‹", _("Settimana precedente"), lambda: self.go_week(-1), "primary")
+        self.next_btn = small_button("›", _("Settimana successiva"), lambda: self.go_week(1), "primary")
         for b in (self.prev_btn, self.next_btn):
             b.setProperty("compact", True)
         self.week_label = label("", "dish")
         self.week_label.setAlignment(Qt.AlignCenter)
-        self.today_btn = small_button(_("Oggi"), _("Torna a oggi"), lambda: self.go_date(dt.date.today()), "quiet")
+        self.today_btn = small_button(_("Oggi"), _("Torna a oggi"), lambda: self.go_date(meals.food_day(self.m)),
+                                      "quiet")
         nr.addWidget(self.prev_btn)
         nr.addWidget(self.week_label, 1)
         nr.addWidget(self.next_btn)
@@ -3366,6 +3395,8 @@ class MealsPanel(Panel):
         self.note_btn = small_button(_("In una nota"), _("Scrivi la lista in una nota «Spesa»"), self.list_to_note)
         for b in (self.add_btn, self.copy_btn, self.note_btn):
             self.head.addWidget(b)
+        for b in (*self.day_btns, self.prev_btn, self.next_btn, self.today_btn):
+            b.installEventFilter(self)  # frecce della tastiera: un giorno avanti o indietro
         self.render()
         self.tabs.currentChanged.connect(self.show_tab)
         self.tabs.setCurrentIndex(1 if store.data.get("meals_tab") == "shop" else 0)
@@ -3417,7 +3448,18 @@ class MealsPanel(Panel):
         self.render()
 
     def go_week(self, n):
-        self.go_date(self.date + dt.timedelta(days=7 * n))
+        """Settimana dopo/prima, sullo stesso giorno; dalla domenica si va al lunedì dopo, dal lunedì alla
+        domenica prima (il giorno accanto)."""
+        edge = self.date.weekday() == (6 if n > 0 else 0)
+        self.go_date(self.date + dt.timedelta(days=n if edge else 7 * n))
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Left, Qt.Key_Right) \
+                and obj in (*self.day_btns, self.prev_btn, self.next_btn, self.today_btn):
+            self.go_date(self.date + dt.timedelta(days=1 if event.key() == Qt.Key_Right else -1))
+            self.day_btns[self.date.weekday()].setFocus(Qt.TabFocusReason)
+            return True
+        return super().eventFilter(obj, event)
 
     def set_day(self, d):
         self.date = self.week_monday + dt.timedelta(days=d)
@@ -3435,8 +3477,8 @@ class MealsPanel(Panel):
 
     def tick(self):
         """Ogni tanto: estende il calendario, segue il cambio di giorno, ridisegna se il prossimo pasto cambia."""
-        today = dt.date.today()
         changed = self.sync()
+        today = meals.food_day(self.m)
         if today != self._clock[0] and self.date == self._clock[0]:
             self.date = today  # si stava guardando oggi: si segue il giorno
             changed = True
@@ -3483,7 +3525,7 @@ class MealsPanel(Panel):
                 parts.append(_("{n} da comprare", n=n))
         else:
             d = self.date
-            name = _("Oggi") if d == dt.date.today() else day_name(d.weekday(), short=False).capitalize()
+            name = _("Oggi") if d == meals.food_day(self.m) else day_name(d.weekday(), short=False).capitalize()
             parts.append(f"{name} {IT.toString(QDate(d.year, d.month, d.day), 'd MMM')}")
             total = meals.day_calories(meals.day_meals(self.m, d))
             if total:  # solo le calorie segnate
@@ -3512,7 +3554,7 @@ class MealsPanel(Panel):
         return self.m["calendar"].get(self.date.isoformat(), [])
 
     def render_plan(self):
-        today = dt.date.today()
+        today = meals.food_day(self.m)
         upcoming = meals.next_meal(self.m)
         self._clock = (today, self.next_key())
         for i, b in enumerate(self.day_btns):
@@ -3531,13 +3573,17 @@ class MealsPanel(Panel):
         entries = self.day_entries()
         for e in entries:
             if e.get("removed"):
-                self.plan_lay.addWidget(self.removed_row(e))
+                if self.date >= today:  # nei giorni passati un pasto vuoto non occupa spazio
+                    self.plan_lay.addWidget(self.removed_row(e))
                 continue
             card = MealCard({**e, "id": e["slot"]}, self.m["people"], self.edit_entry, self.plan_menu,
                             upcoming=bool(upcoming) and upcoming[0] == self.date and upcoming[1]["slot"] == e["slot"],
                             edited=e["manual"])
             card.setToolTip(self.meal_tip(e))
             self.plan_lay.addWidget(card)
+        total_row = self.total_row()
+        if total_row is not None:
+            self.plan_lay.addWidget(total_row)
         start = meals.parse_start(self.m.get("start_date"))
         if start and self.date.isoformat() <= start["date"]:
             first = QDate.fromString(start["date"], "yyyy-MM-dd")
@@ -3552,6 +3598,28 @@ class MealsPanel(Panel):
             msg = _("Niente in programma per questo giorno.") if self.m["plan"] else \
                 _("Nessun piano. Premi + per aggiungere un pasto.")
             self.plan_lay.addWidget(label(msg, "msg", wrap=True))
+
+    def total_row(self):
+        """Le calorie segnate della giornata (per persona), o None se non ce ne sono."""
+        entries = meals.day_meals(self.m, self.date)
+        total = meals.day_calories(entries)
+        if not total:
+            return None
+        people = [p for p in self.m["people"] if p["id"] in total]
+        values = " / ".join(f"{total[p['id']]:.0f}" if len(self.m["people"]) == 1 else
+                            f"{p['name']} {total[p['id']]:.0f}" for p in people)
+        text = _("Totale giornata: {total} kcal", total=values)
+        missing = sum(1 for e in entries if not e.get("kcal"))
+        if missing:
+            text += " · " + _("parziale: {n} senza calorie", n=missing)
+        box = QFrame()
+        box.setObjectName("mealcard")
+        bl = QHBoxLayout(box)
+        bl.setContentsMargins(12, 9, 12, 9)
+        line = label(text, "dish", wrap=True)
+        line.setAlignment(Qt.AlignCenter)
+        bl.addWidget(line)
+        return box
 
     def removed_row(self, e):
         """Un pasto tolto a mano da questo giorno: si può riportare al modello."""

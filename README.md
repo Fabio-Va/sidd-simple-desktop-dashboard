@@ -62,7 +62,7 @@ notes, calendar, tasks, the weather, the markets and your favourite apps one gla
 - **This week** tab: the calendar events from Monday to Sunday; events with the same name are grouped ("Mon/Wed/Fri · 15:00", "5 times", "every day")
 
 ### Meals
-- A **weekly meal plan**: breakfast, lunch, snack and dinner for each day, with **different portions for each person** who eats (you name them in the settings)
+- A **weekly meal plan**: breakfast, lunch, snack, dinner and a late snack after dinner for each day (empty meals take no room), with **different portions for each person** who eats (you name them in the settings)
 - Pick a day with the chips; double-click a meal to change the dish, the days, the ingredients and each person's portion, right-click for more
 - A meal can repeat on several days (the daily snack is one meal), and a **free meal** shows in the plan but stays off the shopping list
 - **Shopping** tab: the list is **worked out from the plan** and updates by itself: every ingredient summed over people and days, grouped by aisle, rounded up to the pack size you set

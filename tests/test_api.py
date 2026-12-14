@@ -9,6 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+import datadir
 import meals  # noqa: E402
 import sidd_api as api  # noqa: E402
 
@@ -299,6 +300,52 @@ class Weeks(Base):
         return meals.normalize({"weeks": 2, "start_date": {"date": start, "slot": "cena"}, "plan": [
             meal("a", 1, [0, 3], "cena", "uno"), meal("b", 2, [0, 3], "cena", "due"),
             meal("c", 1, [0], "pranzo", "pranzo uno")]})
+
+    def test_one_writer_at_a_time(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "data.json"
+            with datadir.writing(path):
+                with self.assertRaises(TimeoutError):
+                    with datadir.writing(path, wait=0.1):
+                        pass
+            with datadir.writing(path, wait=0.1):  # liberato
+                pass
+            self.assertEqual(list(Path(d).iterdir()), [])
+
+    def test_merge_keeps_both_sides(self):
+        base = {"meals": 1, "notes": [1], "side": "right"}
+        ours = {"meals": 1, "notes": [1, 2], "side": "left"}       # SiDD: note e lato
+        theirs = {"meals": 2, "notes": [1], "side": "top"}         # da fuori: pasti e lato
+        self.assertEqual(datadir.merge(base, ours, theirs), {"meals": 2, "notes": [1, 2], "side": "top"})
+
+    def test_late_snack_comes_after_dinner(self):
+        import datetime as dt
+        day = dt.date(2026, 12, 15)
+        m = meals.normalize({"calendar": {
+            "2026-12-15": [{"slot": "secondo_spuntino", "dish": "tisana"}, {"slot": "cena", "dish": "zuppa"}],
+            "2026-12-16": [{"slot": "pranzo", "dish": "riso"}]}})
+        self.assertEqual([e["slot"] for e in m["calendar"]["2026-12-15"]], ["cena", "secondo_spuntino"])
+        at = lambda d, h, mi=0: dt.datetime.combine(d, dt.time(h, mi))
+        self.assertEqual(meals.next_meal(m, at(day, 21))[1]["slot"], "cena")
+        self.assertEqual(meals.next_meal(m, at(day, 23))[1]["slot"], "secondo_spuntino")
+        after = day + dt.timedelta(days=1)
+        self.assertEqual(meals.food_day(m, at(after, 0, 30)), day)     # dopo mezzanotte è ancora il 15
+        self.assertEqual(meals.next_meal(m, at(after, 0, 30))[0], day)
+        self.assertEqual(meals.food_day(m, at(after, 2, 30)), after)
+        self.assertEqual(meals.next_meal(m, at(after, 2, 30))[0], after)
+
+    def test_late_snack_slot_in_the_tools(self):
+        import datetime as dt
+        today = dt.date.today().isoformat()
+        for slot in ("late_snack", "dinner"):
+            self.call("set_day_meal", date=today, slot=slot, meal={"dish": slot, "ingredients": []})
+        self.call("set_calories", items=[{"date": today, "slot": "late_snack", "kcal": {"Io": 150}}])
+        got = self.call("calorie_count", **{"from": today, "to": today})["days"][0]
+        self.assertEqual([x["slot"] for x in got["meals"]][-2:], ["dinner", "late_snack"])
+        self.assertEqual(got["total"], {"Io": 150})
+        self.call("clear_day_meal", date=today, slot="late_snack")
 
     def test_calendar_is_generated_from_the_model(self):
         import datetime as dt

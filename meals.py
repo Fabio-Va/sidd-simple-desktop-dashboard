@@ -49,13 +49,15 @@ import re
 WEEKS = (1, 2)
 ROTATION_DEFAULT = dt.date(2024, 1, 1)  # un lunedì: la settimana 1 è quella con un numero pari di settimane da qui
 
-SLOTS = ["colazione", "pranzo", "spuntino", "cena"]
+# il secondo spuntino è dopo la cena: appartiene alla data di quella cena, anche se si mangia dopo mezzanotte
+SLOTS = ["colazione", "pranzo", "spuntino", "cena", "secondo_spuntino"]
+LATE = "secondo_spuntino"
 # a che ora si mangia (per gli eventi del calendario) e fino a quando un pasto di oggi è ancora «il prossimo»
 SLOT_TIME = {"colazione": dt.time(8, 0), "pranzo": dt.time(13, 0), "spuntino": dt.time(16, 30),
-             "cena": dt.time(20, 0)}
+             "cena": dt.time(20, 0), LATE: dt.time(22, 30)}
 CALENDAR_AHEAD = 28  # giorni di calendario che si tengono generati davanti a oggi
 SLOT_END = {"colazione": dt.time(10, 30), "pranzo": dt.time(14, 30), "spuntino": dt.time(18, 0),
-            "cena": dt.time(22, 0)}
+            "cena": dt.time(22, 0), LATE: dt.time(2, 0)}  # le 2 di notte del giorno dopo
 AISLES = ["verdura", "frutta", "carne_pesce", "frigo", "dispensa", "surgelati", "altro"]
 UNITS = ["g", "ml", "pz"]
 
@@ -94,7 +96,7 @@ FOOD_ICONS = [
 ]
 AISLE_ICONS = {"verdura": "🥦", "frutta": "🍎", "carne_pesce": "🥩", "frigo": "🧀", "dispensa": "🥫",
                "surgelati": "❄️", "altro": "🛒"}
-SLOT_ICONS = {"colazione": "☕", "pranzo": "🍽️", "spuntino": "🍎", "cena": "🌙"}
+SLOT_ICONS = {"colazione": "☕", "pranzo": "🍽️", "spuntino": "🍎", "cena": "🌙", "secondo_spuntino": "🍵"}
 
 
 def food_icon(name, aisle=None):
@@ -195,14 +197,30 @@ def week_monday(m, week, today=None):
     return base
 
 
+def food_day(m, now=None):
+    """Il giorno «di oggi» per i pasti: dopo mezzanotte è ancora ieri, finché c'è il suo secondo spuntino da fare."""
+    now = now or dt.datetime.now()
+    before = now.date() - dt.timedelta(days=1)
+    if now.time() < SLOT_END[LATE] and any(e["slot"] == LATE for e in day_meals(m, before)):
+        return before
+    return now.date()
+
+
+def slot_end(day, slot):
+    """Fino a quando quel pasto di quel giorno è ancora da fare."""
+    after_midnight = SLOT_END[slot] < SLOT_TIME["colazione"]
+    return dt.datetime.combine(day + dt.timedelta(days=int(after_midnight)), SLOT_END[slot])
+
+
 def next_meal(m, now=None):
     """(data, voce del calendario) del prossimo pasto da fare, o None."""
     now = now or dt.datetime.now()
-    first = max(now.date(), start_day(m) or now.date())
+    today = food_day(m, now)
+    first = max(today, start_day(m) or today)
     for offset in range(15):
         day = first + dt.timedelta(days=offset)
         for e in day_meals(m, day):
-            if day > now.date() or now.time() < SLOT_END[e["slot"]]:
+            if now < slot_end(day, e["slot"]):
                 return day, e
     return None
 
@@ -447,7 +465,7 @@ def key(name):
 
 
 def meals_for_day(m, day, week=1, date=None):
-    """Pasti di un giorno di una settimana, nell'ordine colazione, pranzo, spuntino, cena.
+    """Pasti di un giorno di una settimana, nell'ordine di SLOTS (colazione … secondo spuntino).
     Con la data di quel giorno, quelli prima dell'inizio della dieta non ci sono."""
     meals = [x for x in week_meals(m, week) if day in x["days"] and (date is None or started(m, date, x["slot"]))]
     return sorted(meals, key=lambda x: SLOTS.index(x["slot"]))

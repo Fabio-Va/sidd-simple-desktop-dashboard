@@ -33,7 +33,8 @@ PANELS = ["notes", "carousel", "calendar", "tasks", "meals", "weather", "market"
 DAY_NAMES = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6,
              "lun": 0, "mar": 1, "mer": 2, "gio": 3, "ven": 4, "sab": 5, "dom": 6}
 DAY_LABELS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
-SLOT_ALIASES = {"breakfast": "colazione", "lunch": "pranzo", "snack": "spuntino", "dinner": "cena"}
+SLOT_ALIASES = {"breakfast": "colazione", "lunch": "pranzo", "snack": "spuntino", "dinner": "cena",
+                "late_snack": "secondo_spuntino"}
 SLOT_LABELS = {v: k for k, v in SLOT_ALIASES.items()}
 AISLE_ALIASES = {"vegetables": "verdura", "fruit": "frutta", "meat_fish": "carne_pesce", "fridge": "frigo",
                  "pantry": "dispensa", "frozen": "surgelati", "other": "altro"}
@@ -79,14 +80,15 @@ def save(path, data, stamp):
     tmp = path.with_suffix(".api.tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     try:
-        if path.stat().st_mtime_ns != stamp:
-            tmp.unlink(missing_ok=True)
-            return False
-        try:
-            shutil.copyfile(path, path.with_suffix(".bak.json"))
-        except OSError:
-            pass
-        tmp.replace(path)
+        with datadir.writing(path):
+            if path.stat().st_mtime_ns != stamp:
+                tmp.unlink(missing_ok=True)
+                return False
+            try:
+                shutil.copyfile(path, path.with_suffix(".bak.json"))
+            except OSError:
+                pass
+            datadir.replace(tmp, path)
     except OSError as e:
         tmp.unlink(missing_ok=True)
         raise ApiError(f"Cannot write {path}: {e}")
@@ -168,7 +170,7 @@ def parse_slot(s):
     s = str(s or "").strip().casefold()
     s = SLOT_ALIASES.get(s, s)
     if s not in meals.SLOTS:
-        raise ApiError(f"Invalid slot {s!r}: use breakfast, lunch, snack or dinner")
+        raise ApiError(f"Invalid slot {s!r}: use breakfast, lunch, snack, dinner or late_snack")
     return s
 
 

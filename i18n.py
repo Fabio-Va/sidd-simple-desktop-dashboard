@@ -635,6 +635,13 @@ TEXTS = {
                                "es": "Quitar de este día", "zh": "从此日移除"},
     "Elimina dal modello": {"en": "Delete from the plan", "fr": "Supprimer du plan", "es": "Eliminar del plan",
                             "zh": "从计划中删除"},
+    "Totale giornata: {total} kcal": {
+        "en": "Day total: {total} kcal", "fr": "Total du jour : {total} kcal", "es": "Total del día: {total} kcal",
+        "zh": "全天合计：{total} kcal"},
+    "parziale: {n} senza calorie": {
+        "en": "partial: {n} without calories", "fr": "partiel : {n} sans calories",
+        "es": "parcial: {n} sin calorías", "zh": "不完整：{n} 餐无热量"},
+    "Secondo spuntino": {"en": "Late snack", "fr": "Collation du soir", "es": "Snack nocturno", "zh": "夜宵"},
     "PROSSIMO": {"en": "NEXT", "fr": "PROCHAIN", "es": "SIGUIENTE", "zh": "下一餐"},
     "La dieta comincia {day}: {meal}.": {
         "en": "The diet starts {day}: {meal}.", "fr": "Le régime commence {day} : {meal}.",
