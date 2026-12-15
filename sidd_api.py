@@ -10,7 +10,7 @@ parametri (stessa forma di un tool MCP), da cui nascono la riga di comando e, vo
 
 Stampa sempre JSON: {"ok": true, ...} oppure {"ok": false, "error": "..."} (codice di uscita 1).
 Le scritture sono atomiche (file temporaneo + replace, versione precedente in data.bak.json) e si rifanno da
-capo se data.json cambia mentre le si prepara. SiDD, se è aperta, ricarica il file da sola.
+capo se data.json cambia mentre le si prepara; una alla volta (datadir.writing), anche rispetto a SiDD. SiDD, se è aperta, ricarica il file da sola.
 Variabile SIDD_DATA = percorso di un data.json di prova.
 """
 import datetime as dt

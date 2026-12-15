@@ -34,6 +34,9 @@ Si genera da start_date (o dal lunedì di oggi) seguendo l'alternanza, almeno 4 
 solo (sync_calendar). I giorni passati restano com'erano; cambiare il modello aggiorna i giorni da oggi in poi
 tranne le voci "manual" (cambiate a mano per quella data, anche «niente», "removed": true).
 
+I momenti, nell'ordine della giornata, sono SLOTS: colazione, pranzo, spuntino, cena, secondo_spuntino. Il secondo
+spuntino viene dopo la cena e appartiene alla data di quella cena, anche se si mangia dopo mezzanotte (food_day).
+
 Un pasto (del modello o di una data) può avere "kcal": {"a": 620, "b": 480}, le calorie per persona stimate da chi
 prepara la dieta. Quelle segnate su una data ("kcal_own") restano finché il piatto di quella data non cambia.
 

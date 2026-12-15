@@ -3,7 +3,10 @@
 Di solito è la cartella dati dell'utente (%APPDATA%\\SiDD). Se accanto al programma (SiDD.exe,
 sidd.py, sidd_api.py) c'è un file `sidd_dir.txt` con un percorso, i dati stanno lì. Serve quando
 un programma impacchettato (come l'app Claude per Windows) vede un %APPDATA% suo, diverso dal
-tuo: una cartella fuori da AppData è la stessa per tutti."""
+tuo: una cartella fuori da AppData è la stessa per tutti.
+
+Qui anche le regole con cui SiDD e sidd_api scrivono lo stesso data.json senza perdersi modifiche: writing()
+(una scrittura alla volta), merge() (cosa ha cambiato chi, chiave per chiave) e replace() (che riprova su Windows)."""
 import contextlib
 import time
 import os

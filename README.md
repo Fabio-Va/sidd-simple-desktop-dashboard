@@ -10,7 +10,7 @@ notes, calendar, tasks, the weather, the markets and your favourite apps one gla
 
 ### Layout and look
 - Frameless sidebar docked to the **left or right** edge: 30% of the screen width, full height (taskbar excluded); it re-docks by itself when screens change
-- Apple-style **squircle** cards and iOS-style app icons
+- Apple-style **squircle** cards and iOS-style app icons; the SiDD icon is on every window and popup
 - Three appearances: **Dark** (default), **Light** and **Glass**, an Apple-style *liquid glass*:
   - the sidebar is transparent: whatever is behind it (windows, desktop) shows through, blurred by Windows (acrylic)
   - cards are glass panes with a **dynamic specular rim** and a soft sheen that follow the mouse pointer
@@ -25,7 +25,7 @@ notes, calendar, tasks, the weather, the markets and your favourite apps one gla
 - **Several screens**: in settings → General → Screen pick the main screen, a specific one, or "where the mouse is" (the shortcut brings SiDD to the screen you are using). If the chosen screen is unplugged SiDD moves to the main one and goes back when you plug it in again; detached, it opens maximized on the chosen screen
 - Settings open **over the column**, with a **tab per panel** (General, Notes, Carousel, Calendar, Tasks, Meals, Weather, Markets, Apps); each tab can show or hide its panel. The app dock stays pinned at the bottom and, with the settings open, shows only on the Apps tab
 - Errors (no connection, data not available) show as a small **red dot** next to the card title instead of filling the card; settings → "Export error log" saves the details
-- If another program changes `data.json` (for example a script editing the notes), SiDD reloads it instead of overwriting it
+- If another program changes `data.json` (for example a script or an agent editing the notes), SiDD reloads it instead of overwriting it: before it saves it rereads the file and keeps both its own pending changes and the outside ones (if both touched the same part, the outside one wins), and the two never write at the same time
 - **Global keyboard shortcut** to show or hide the sidebar (default Ctrl+Alt+D, change it or turn it off in the settings)
 - **Report a bug** from the settings: write what went wrong and send it (or open a pre-filled GitHub issue)
 - **Updates**: at start-up (and every 12 hours) SiDD checks the latest GitHub release; when there is a newer one an "Update to x.y" button appears, downloads the new `SiDD.exe`, swaps it in and restarts. You can also check by hand from the settings
@@ -62,7 +62,7 @@ notes, calendar, tasks, the weather, the markets and your favourite apps one gla
 - **This week** tab: the calendar events from Monday to Sunday; events with the same name are grouped ("Mon/Wed/Fri · 15:00", "5 times", "every day")
 
 ### Meals
-- A **weekly meal plan**: breakfast, lunch, snack, dinner and a late snack after dinner for each day (empty meals take no room), with **different portions for each person** who eats (you name them in the settings)
+- A **weekly meal plan**: breakfast, lunch, snack, dinner and a **late snack after dinner** for each day (empty meals take no room), with **different portions for each person** who eats (you name them in the settings). The late snack belongs to the date of the dinner before it, even when it is eaten after midnight
 - Pick a day with the chips; double-click a meal to change the dish, the days, the ingredients and each person's portion, right-click for more
 - A meal can repeat on several days (the daily snack is one meal), and a **free meal** shows in the plan but stays off the shopping list
 - **Shopping** tab: the list is **worked out from the plan** and updates by itself: every ingredient summed over people and days, grouped by aisle, rounded up to the pack size you set
@@ -73,12 +73,17 @@ notes, calendar, tasks, the weather, the markets and your favourite apps one gla
 - **Foods to avoid** (settings → Meals): allergies and things nobody eats; a meal that contains one is refused, by the app and by agents
 - **One or two weeks** (settings → Meals → Weeks in the plan): with 2, the plan is a rotation, week 1 and week 2 alternating week by week. Each meal and each weekend prep belongs to one week. This plan is the **model**
 - **A calendar of meals by date**: the model generates, from the diet start, a calendar (at least 4 weeks ahead, extending itself). The Meals panel shows it a week at a time with arrows, with the date on every day, today circled and the next meal highlighted. Changing a meal on one date only changes that date (marked ✎ CHANGED; right-click → "Back to the plan" undoes it); changing the model updates the days from today on that were not changed by hand, and past days never change
+- **Moving around**: ‹ › go back or forward a week, on the same day; on a Sunday › goes to the next Monday and on a Monday ‹ goes to the Sunday before. With the keyboard, ← → move one day at a time, across weeks. "Today" comes back to today; after midnight it is still the day of the dinner while its late snack is due (until 2:00)
 - The **shopping list** is worked out for a range of dates (by default the week you are looking at; pick other dates in the Shopping tab)
+- **Diet start**: the calendar can start from a date and a first meal (`set_start_date`, for example 2026-12-10 dinner). The two rotation weeks are then counted from there (week 1 begins on the first Monday on or after it), meals before the start are neither shown nor bought
+- **Calories**: an agent records them per person on a meal of the plan or of one date; the panel shows them on each meal and the **total of the day** (marked partial while some meal has none). They are dropped when the dish or its portions change. SiDD does not estimate them itself
 
 ### Agents
-- `sidd_api.py` lets an AI agent (or a script) read and change SiDD with plain functions, names in English: `get_plan`, `set_meal`, `get_calendar`, `set_day_meal`, `clear_day_meal`, `set_portion`, `get_shopping_list`, `set_at_home`, `add_person`, `set_avoid_list`, `list_notes`, `add_note`, `append_to_note`, `list_tasks`, `add_task`, `complete_task`, `list_carousels`, `set_file_note`, `add_market`, `add_app`, `set_location`, `show_panel`… (`python sidd_api.py list-tools` prints all of them with their parameters)
+- `sidd_api.py` lets an AI agent (or a script) read and change SiDD with plain functions, names in English: `get_plan`, `set_meal`, `get_calendar`, `set_day_meal`, `clear_day_meal`, `set_start_date`, `set_calories`, `calorie_count`, `set_portion`, `get_shopping_list`, `set_at_home`, `add_person`, `set_avoid_list`, `list_notes`, `add_note`, `append_to_note`, `list_tasks`, `add_task`, `complete_task`, `list_carousels`, `set_file_note`, `add_market`, `add_app`, `set_location`, `show_panel`, `close`… (`python sidd_api.py list-tools` prints all of them with their parameters)
+- Meals use the slots `breakfast`, `lunch`, `snack`, `dinner`, `late_snack` (in that order of the day). The plan functions (`set_meal`, `set_portion`…) edit the **model**; `get_calendar`, `set_day_meal` and `clear_day_meal` work on single dates, and `get_shopping_list` takes `from`/`to`. Each calendar entry carries a time (13:00, 16:30, 20:00, 22:30) for agents that copy the diet into another calendar. `set_calories` and `calorie_count` record and read the calories
 - `python sidd_api.py call get_plan '{"day": "mon"}'` — answers are always JSON (`{"ok": true, …}` or `{"ok": false, "error": …}`)
-- Writes are all-or-nothing (temporary file + replace, the previous version stays in `data.bak.json`) and are redone if the file changes meanwhile; SiDD reloads `data.json` by itself, so the change shows at once
+- Writes are all-or-nothing (temporary file + replace, the previous version stays in `data.bak.json`), one at a time (a small lock file next to `data.json`) and are redone if the file changes meanwhile; SiDD reloads `data.json` by itself, so the change shows at once
+- `python sidd_api.py close` closes a running SiDD (it saves first)
 - The same registry is meant to sit behind an MCP server later
 
 ### Weather
@@ -111,10 +116,7 @@ notes, calendar, tasks, the weather, the markets and your favourite apps one gla
 
 ### Privacy
 - Everything stays on your PC in `%APPDATA%\SiDD\data.json` (settings → "Data folder")
-- The meal plan can be tied to the calendar with a diet start (date and first meal, `set_start_date`): the two rotation weeks are counted from there (week 1 begins on the first Monday on or after it), meals before the start are neither shown nor bought, and the panel shows each day's date, marks today and the next meal
-- **Calories**: an agent records them with `set_calories` (on a plan meal or on the meal of one date) and reads them with `calorie_count` (per meal, per day, what is still missing); the panel shows them on each meal and as the day's total. SiDD does not estimate them itself
-- `python sidd_api.py close` closes a running SiDD (it saves first)
-- To keep the data somewhere else, put the folder path in a `sidd_dir.txt` next to `SiDD.exe` (and `sidd_api.py`). Needed when a packaged app such as Claude for Windows sees its own private `%APPDATA%`: agents would write there and SiDD would never see it
+- To keep the data somewhere else, put the folder path in a `sidd_dir.txt` next to `SiDD.exe` (and `sidd_api.py`); `python move_data.py <folder>` copies the data there and writes the file. Needed when a packaged app such as Claude for Windows sees its own private `%APPDATA%`: agents would write there and SiDD would never see it. `sidd_dir.txt` and the `data/` folder are ignored by git
 - The only connections are to Google Calendar (your iCal address), Open-Meteo (weather for the location you set), Yahoo Finance/Stooq (market data), the GitHub API (update check), the sites you add as app links (once, to get their icon), Wikipedia (only if you switch on carousel posters: the movie titles taken from your file names) and, only when you send a bug report, the report form service
 
 ![Settings](docs/screenshot-settings.png)
@@ -153,15 +155,18 @@ A preset has either a `path` (file, program or link) or a list of `choices`: eac
 | `sidd.py` | the whole app |
 | `meals.py` | meal plan format and the shopping list worked out from it (no Qt) |
 | `sidd_api.py` | the functions agents use to read and change SiDD (no Qt): `python sidd_api.py list-tools` |
+| `datadir.py` | where the data lives (`sidd_dir.txt`), how SiDD and `sidd_api.py` take turns writing `data.json` and merge changes (no Qt) |
+| `move_data.py` | copies the data to another folder and points SiDD and `sidd_api.py` to it |
 | `media.py` | carousel: photos and videos in a folder and readable movie titles from file names (no Qt) |
 | `brands.py` | brand colours of well-known sites for the app tiles |
-| `tests/` | tests of the shopping list, the carousel and the agent functions: `python -m unittest discover tests` |
+| `tests/` | tests of the meal plan and calendar, the shopping list, the carousel and the agent functions: `python -m unittest discover tests` |
 | `glass.py` | liquid glass panels (specular rim and sheen that follow the pointer) |
 | `i18n.py` | translations |
 | `build.bat` | builds `SiDD.exe` and the shortcuts |
+| `sidd.spec` | the PyInstaller recipe `build.bat` uses (trims unused Qt parts, bundles `icon.ico`) |
 | `run-from-source.bat` | runs `sidd.py` without building |
 | `config.example.json` | example of personal built-in apps |
-| `icon.ico` | app icon |
+| `icon.ico` | app icon (the exe, the shortcuts and every window) |
 
 ## Make it your own
 
