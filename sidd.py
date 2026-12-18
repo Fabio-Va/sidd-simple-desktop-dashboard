@@ -58,7 +58,7 @@ import meals
 import media
 
 APP_NAME = "SiDD"
-APP_VERSION = "1.9.0"
+APP_VERSION = "1.10.0"
 # Aggiornamenti automatici: solo la build ufficiale li riceve. Il file official.py (non su git)
 # esiste solo sul PC di chi pubblica le release; chi compila la propria versione modificata non
 # riceve aggiornamenti che la sovrascriverebbero, a meno di indicare il proprio repository con
