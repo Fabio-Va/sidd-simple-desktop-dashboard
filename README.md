@@ -60,6 +60,7 @@ notes, calendar, tasks, the weather, the markets and your favourite apps one gla
 - Tick to complete, "Clear" removes completed tasks
 - Right-click to edit, send to Google Calendar or delete
 - **This week** tab: the calendar events from Monday to Sunday; events with the same name are grouped ("Mon/Wed/Fri · 15:00", "5 times", "every day")
+- Right-click a calendar event in **This week** to open its web page or delete it. For grouped events, pick an occurrence by date. Recurring events offer **Only this event** and **This and following events**.
 
 ### Meals
 - A **weekly meal plan**: breakfast, lunch, snack, dinner and a **late snack after dinner** for each day (empty meals take no room), with **different portions for each person** who eats (you name them in the settings). The late snack belongs to the date of the dinner before it, even when it is eaten after midnight
@@ -141,6 +142,12 @@ Windows may show "Windows protected your PC" because the exe is not signed: "Mor
 3. In SiDD press ⚙ → "Connect Google Calendar" and paste it (one address per line for several calendars).
 
 The secret address gives access to your calendar: do not share it.
+
+### Enable direct deletion in SiDD
+
+The iCal address provides read access. With that connection alone, complete the deletion in the web calendar when SiDD opens it.
+
+To delete writable Google Calendar events directly from the Task card, enable the Google Calendar API in a Google Cloud project and create a [Desktop app OAuth client](https://developers.google.com/identity/protocols/oauth2/native-app). If the OAuth app is in testing, add your account as a test user. Download the client JSON as `google-calendar-oauth.json` next to `SiDD.exe` (or `sidd.py`). The first direct deletion prompts for Google authorization. SiDD keeps the authorization in memory for the current session. Calendars without write access and recurrence rules that require provider handling open in the browser.
 
 ## Personal built-in apps
 

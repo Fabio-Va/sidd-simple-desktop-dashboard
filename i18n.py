@@ -204,6 +204,37 @@ TEXTS = {
                              "es": "Descarga incompleta.", "zh": "下载不完整。"},
 
     # --- calendario
+    "Modifica": {"en": "Edit", "fr": "Modifier", "es": "Editar", "zh": "编辑"},
+    "Nessuna pagina web disponibile per questo evento.": {
+        "en": "No web page is available for this event.", "fr": "Aucune page web pour cet événement.",
+        "es": "No hay una página web para este evento.", "zh": "此活动没有可用的网页。"},
+    "Il calendario di questo evento è in sola lettura.": {
+        "en": "This event’s calendar is read-only.", "fr": "L’agenda de cet événement est en lecture seule.",
+        "es": "El calendario de este evento es de solo lectura.", "zh": "此活动的日历为只读。"},
+    "Vuoi eliminare anche le occorrenze successive?": {
+        "en": "Delete the following occurrences as well?", "fr": "Supprimer aussi les occurrences suivantes ?",
+        "es": "¿Eliminar también las repeticiones siguientes?", "zh": "也删除后续重复活动吗？"},
+    "Eliminare questo evento?": {
+        "en": "Delete this event?", "fr": "Supprimer cet événement ?",
+        "es": "¿Eliminar este evento?", "zh": "删除此活动吗？"},
+    "Completa l’eliminazione nel calendario web con la stessa scelta.": {
+        "en": "Use the same option in the web calendar to complete the deletion.",
+        "fr": "Choisissez la même option dans l’agenda web pour terminer la suppression.",
+        "es": "Elige la misma opción en el calendario web para completar la eliminación.",
+        "zh": "请在网页日历中选择同一选项以完成删除。"},
+    "Solo questo evento": {"en": "Only this event", "fr": "Cet événement uniquement",
+                           "es": "Solo este evento", "zh": "仅此活动"},
+    "Questo e i successivi": {"en": "This and following events", "fr": "Cet événement et les suivants",
+                             "es": "Este evento y los siguientes", "zh": "此活动及后续活动"},
+    "L’eliminazione diretta non è disponibile per questo evento.": {
+        "en": "Direct deletion is unavailable for this event.",
+        "fr": "La suppression directe est indisponible pour cet événement.",
+        "es": "La eliminación directa no está disponible para este evento.", "zh": "无法直接删除此活动。"},
+    "Nel calendario web scegli «{scope}».": {
+        "en": "Choose “{scope}” in the web calendar.", "fr": "Choisissez « {scope} » dans l’agenda web.",
+        "es": "Elige «{scope}» en el calendario web.", "zh": "请在网页日历中选择“{scope}”。"},
+    "Apri il calendario web": {"en": "Open web calendar", "fr": "Ouvrir l’agenda web",
+                              "es": "Abrir el calendario web", "zh": "打开网页日历"},
     "Calendario": {"en": "Calendar", "fr": "Calendrier", "es": "Calendario", "zh": "日历"},
     "Nuovo evento in Google Calendar": {"en": "New event in Google Calendar",
                                         "fr": "Nouvel événement dans Google Agenda",

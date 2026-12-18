@@ -8,6 +8,7 @@ __pycache__/
 SiDD.exe
 Dashboard.exe
 config.local.json
+google-calendar-oauth.json
 HANDOFF.md
 official.py
 sidd_dir.txt

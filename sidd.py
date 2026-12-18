@@ -53,6 +53,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QFrame, QLabe
                                QComboBox, QLayout, QGraphicsOpacityEffect)
 
 import datadir
+from google_calendar import GoogleCalendar
 import meals
 import media
 
@@ -506,6 +507,8 @@ class Store:
 
     def __init__(self):
         self.dir = data_folder()
+        self.google_calendar = GoogleCalendar(app_dir() / "google-calendar-oauth.json")
+        self.deleted_events = []
         self.dir.mkdir(parents=True, exist_ok=True)
         self.path = self.dir / "data.json"
         old = self.dir.parent / OLD_APP_NAME / "data.json"
@@ -710,7 +713,7 @@ def calendar_source(url):
         return None, ""
     p = urlparse(url)
     host = (p.hostname or "").lower()
-    if host.endswith("google.com"):
+    if host == "google.com" or host.endswith(".google.com"):
         m = re.search(r"/calendar/ical/([^/]+)/", p.path)
         return "google", unquote(m.group(1)) if m else ""
     if any(h in host for h in ("outlook", "office365", "office.com", "live.com")):
@@ -724,6 +727,7 @@ def event_link(source, ev, start, series=()):
     """Indirizzo che apre l'evento (o almeno il suo giorno) nel servizio del calendario.
     series = UID degli eventi ricorrenti: le loro occorrenze hanno un id proprio."""
     import base64
+    from urllib.parse import urlencode, urlsplit
     kind, ref = source
     day = start.date() if isinstance(start, dt.datetime) else start
     if kind == "google":
@@ -743,8 +747,13 @@ def event_link(source, ev, start, series=()):
             code = base64.urlsafe_b64encode(f"{eid} {short}".encode()).decode().rstrip("=")
             link = "https://calendar.google.com/calendar/event?eid=" + code
             if "@" in ref and "calendar.google.com" not in ref:  # calendario personale: apri con quell'account
-                link += "&authuser=" + ref
+                link += "&" + urlencode({"authuser": ref})
             return link
+    explicit = str(ev.get("URL", "") or "")
+    parsed = urlsplit(explicit)
+    if parsed.scheme in ("https", "http") and parsed.hostname:
+        return explicit
+    if kind == "google":
         return f"https://calendar.google.com/calendar/r/day/{day.year}/{day.month}/{day.day}"
     if kind == "outlook":
         mid = "/calendar/0/view/day/" if ref == "outlook.live.com" else "/calendar/view/day/"
@@ -763,7 +772,7 @@ def fetch_calendar(urls):
     today = dt.date.today()
     start, end = today - dt.timedelta(days=62), today + dt.timedelta(days=200)
     days, errors, ok = {}, [], 0
-    for raw in urls:
+    for feed_index, raw in enumerate(urls):
         u = raw.strip()
         if not u:
             continue
@@ -783,13 +792,13 @@ def fetch_calendar(urls):
         ok += 1
         cal_name = str(cal.get("X-WR-CALNAME", "") or "")
         source = calendar_source(u)
-        series = {str(c.get("UID", "")) for c in cal.walk("VEVENT")
-                  if c.get("RRULE") is not None or c.get("RECURRENCE-ID") is not None}
+        series = {str(c["UID"]) for c in cal.walk("VEVENT")
+                  if "UID" in c and any(key in c for key in ("RRULE", "RDATE", "RECURRENCE-ID"))}
         if recurring_ical_events is not None:
             comps = recurring_ical_events.of(cal).between(start, end)
         else:
             comps = list(cal.walk("VEVENT"))
-        for ev in comps:
+        for event_index, ev in enumerate(comps):
             if str(ev.get("STATUS", "")).upper() == "CANCELLED":
                 continue
             ds = ev.get("DTSTART")
@@ -803,6 +812,14 @@ def fetch_calendar(urls):
                 link = event_link(source, ev, s, series)
             except Exception:  # noqa: BLE001 - senza link l'evento si vede lo stesso
                 link = ""
+            uid = str(ev.get("UID", ""))
+            original = ev.get("RECURRENCE-ID", ds).dt
+            if isinstance(original, dt.datetime):
+                original = original.astimezone(dt.timezone.utc)
+            metadata = {"title": title, "cal": cal_name, "link": link, "via": source[0],
+                        "uid": uid, "recurring": uid in series, "original": original,
+                        "calendar_id": source[1] if source[0] == "google" else "",
+                        "occurrence": (feed_index, uid or event_index, original.isoformat())}
             if isinstance(s, dt.datetime):
                 if not isinstance(e, dt.datetime) or e < s:
                     e = s
@@ -813,8 +830,7 @@ def fetch_calendar(urls):
                 while d <= last and (d - first).days < 31:
                     if start <= d <= end:
                         days.setdefault(d.isoformat(), []).append(
-                            {"title": title, "time": label, "sort": s.strftime("%H:%M"), "cal": cal_name,
-                             "link": link, "via": source[0]})
+                            {**metadata, "time": label, "sort": s.strftime("%H:%M")})
                     d += dt.timedelta(days=1)
             else:
                 if not isinstance(e, dt.date) or e <= s:
@@ -823,8 +839,7 @@ def fetch_calendar(urls):
                 while d < e and (d - s).days < 31:
                     if start <= d <= end:
                         days.setdefault(d.isoformat(), []).append(
-                            {"title": title, "time": "tutto il giorno", "sort": "00:00", "cal": cal_name,
-                             "link": link, "via": source[0]})
+                            {**metadata, "time": "tutto il giorno", "sort": "00:00"})
                     d += dt.timedelta(days=1)
     if ok == 0 and errors:
         raise RuntimeError(errors[0])
@@ -2666,6 +2681,7 @@ class CalendarPanel(Panel):
         super().__init__(_("Calendario"), compact=True)
         self.store, self.t, self.tasks_getter = store, theme, tasks_getter
         self.days = {}
+        self.refresh_id = 0
         self.head.addWidget(small_button("↻", _("Aggiorna"), self.refresh))
         self.head.addWidget(small_button("+", _("Nuovo evento in Google Calendar"), self.new_event))
         self.msg = label("", "msg", wrap=True)
@@ -2708,12 +2724,27 @@ class CalendarPanel(Panel):
 
     def refresh(self):
         urls = self.store.data["ical_urls"]
+        self.refresh_id += 1
+        refresh_id = self.refresh_id
         if not urls:
+            self.days = {}
+            self.paint_days()
+            self.render_agenda()
+            self.loaded.emit(self.days)
             return
-        run_bg(fetch_calendar, (urls,), self.on_data, self.on_err)
+        run_bg(fetch_calendar, (urls,),
+               lambda res: self.on_data(res) if refresh_id == self.refresh_id else None,
+               lambda err: self.on_err(err) if refresh_id == self.refresh_id else None)
 
     def on_data(self, res):
         self.days = res["days"]
+        if not res["errors"]:
+            events = [event for entries in self.days.values() for event in entries]
+            self.store.deleted_events[:] = [
+                deletion for deletion in self.store.deleted_events
+                if any(matches_deletion(event, *deletion) for event in events)
+            ]
+        self.hide_deleted_events()
         note = " (" + _("{n} calendari non raggiungibili", n=len(res["errors"])) + ")" if res["errors"] else ""
         self.title.setToolTip(_("Sincronizzato alle {time}", time=res["fetched"]) + note)
         self.msg.hide()
@@ -2724,6 +2755,23 @@ class CalendarPanel(Panel):
         self.paint_days()
         self.render_agenda()
         self.loaded.emit(self.days)
+
+    def hide_deleted_events(self):
+        days = {}
+        for day, entries in self.days.items():
+            remaining = [event for event in entries if not any(
+                matches_deletion(event, *deletion) for deletion in self.store.deleted_events)]
+            if remaining:
+                days[day] = remaining
+        self.days = days
+
+    def event_deleted(self, event, following):
+        self.store.deleted_events.append((event, following))
+        self.hide_deleted_events()
+        self.paint_days()
+        self.render_agenda()
+        self.loaded.emit(self.days)
+        self.refresh()
 
     def on_err(self, m):
         self.set_error(_("Non riesco a leggere il calendario. Controlla la connessione e l’indirizzo iCal."), m)
@@ -2771,6 +2819,13 @@ class CalendarPanel(Panel):
 
 
 # ---------------------------------------------------------------- task
+def matches_deletion(event, deleted, following):
+    if (event["calendar_id"], event["uid"]) != (deleted["calendar_id"], deleted["uid"]):
+        return False
+    original, cutoff = event["original"], deleted["original"]
+    return original == cutoff or (following and type(original) is type(cutoff) and original > cutoff)
+
+
 def week_groups(days, today=None):
     """Eventi da lunedì a domenica; quelli con lo stesso nome (ricorrenti) finiscono in un solo gruppo."""
     today = today or dt.date.today()
@@ -2780,8 +2835,9 @@ def week_groups(days, today=None):
     while d <= end:
         for e in days.get(d.isoformat(), []):
             key = " ".join(e["title"].split()).casefold()
-            g = groups.setdefault(key, {"title": e["title"], "items": []})
+            g = groups.setdefault(key, {"title": e["title"], "items": [], "events": {}})
             g["items"].append((d, e["time"]))
+            g["events"].setdefault(e["occurrence"], (d, e))
         d += dt.timedelta(days=1)
     return list(groups.values())  # in ordine di prima comparsa
 
@@ -2807,6 +2863,7 @@ def week_when(items):
 
 class TasksPanel(Panel):
     changed = Signal()
+    event_deleted = Signal(dict, bool)
 
     def __init__(self, store, theme):
         super().__init__(_("Task"), compact=True)
@@ -2852,6 +2909,9 @@ class TasksPanel(Panel):
         tp.addWidget(self.list)
         self.lay.addWidget(self.task_page)
         self.week = AutoList()
+        self.week.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.week.customContextMenuRequested.connect(self.week_menu)
+        self.deleting_event = False
         self.lay.addWidget(self.week)
         self.lay.addStretch(1)
         self.clear_btn = small_button(_("Pulisci"), _("Togli i task completati"), self.clear_done)
@@ -2895,6 +2955,7 @@ class TasksPanel(Panel):
                 items = g["items"]
                 it = QListWidgetItem(f"{g['title']}\n{week_when(items)}")
                 it.setFlags(Qt.ItemIsEnabled)
+                it.setData(Qt.UserRole, list(g["events"].values()))
                 if max(d for d, _t in items) < today:  # già passato
                     it.setForeground(QColor(self.t["muted"]))
                 it.setToolTip(g["title"] + "\n" + "\n".join(
@@ -2903,6 +2964,99 @@ class TasksPanel(Panel):
             if not self.week.count():
                 self._week_note(_("Niente in programma."))
         fit_list(self.week)
+
+    def week_menu(self, pos):
+        item = self.week.itemAt(pos)
+        events = item.data(Qt.UserRole) if item else None
+        if not events:
+            return
+        menu = QMenu(self)
+        actions = {}
+        for text, callback in ((_("Modifica"), self.edit_event), (_("Elimina"), self.delete_event)):
+            enabled = callback != self.delete_event or not self.deleting_event
+            if len(events) == 1:
+                action = menu.addAction(text)
+                action.setEnabled(enabled)
+                actions[action] = (callback, events[0][1])
+            else:
+                submenu = menu.addMenu(text)
+                submenu.setEnabled(enabled)
+                for day, event in events:
+                    date = IT.toString(QDate(day.year, day.month, day.day), "ddd d MMM")
+                    name = f"{date} · {_(event['time'])}"
+                    if event["cal"]:
+                        name += f" · {event['cal']}"
+                    actions[submenu.addAction(name.replace("&", "&&"))] = (callback, event)
+        selection = actions.get(menu.exec(self.week.viewport().mapToGlobal(pos)))
+        if selection:
+            callback, event = selection
+            callback(event)
+
+    def edit_event(self, event):
+        if event["link"]:
+            open_url(event["link"])
+        else:
+            QMessageBox.information(self, _("Modifica"), _("Nessuna pagina web disponibile per questo evento."))
+
+    def delete_event(self, event):
+        google = self.store.google_calendar
+        direct = bool(event["calendar_id"] and event["uid"] and google.client_file.is_file())
+        if not direct and not event["link"]:
+            QMessageBox.information(self, _("Elimina"), _("Il calendario di questo evento è in sola lettura."))
+            return
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle(_("Elimina"))
+        dialog.setTextFormat(Qt.PlainText)
+        dialog.setText(event["title"])
+        prompt = (_("Vuoi eliminare anche le occorrenze successive?") if event["recurring"]
+                  else _("Eliminare questo evento?"))
+        if not direct:
+            prompt += "\n" + _("Completa l’eliminazione nel calendario web con la stessa scelta.")
+        dialog.setInformativeText(prompt)
+        cancel = dialog.addButton(_("Annulla"), QMessageBox.RejectRole)
+        single = dialog.addButton(_("Solo questo evento") if event["recurring"] else _("Elimina"),
+                                  QMessageBox.DestructiveRole)
+        following = (dialog.addButton(_("Questo e i successivi"), QMessageBox.DestructiveRole)
+                     if event["recurring"] else None)
+        dialog.setDefaultButton(cancel)
+        dialog.setEscapeButton(cancel)
+        dialog.exec()
+        choice = dialog.clickedButton()
+        if choice is None or choice == cancel:
+            return
+        if not direct:
+            open_url(event["link"])
+            return
+        delete_following = choice == following
+        self.deleting_event = True
+
+        def finish(deleted):
+            self.deleting_event = False
+            if deleted:
+                self.event_deleted.emit(event, delete_following)
+            else:
+                self.delete_event_in_browser(event, delete_following)
+
+        run_bg(google.delete, (event, delete_following), finish, lambda _: finish(False))
+
+    def delete_event_in_browser(self, event, following):
+        message = _("L’eliminazione diretta non è disponibile per questo evento.")
+        if not event["link"]:
+            QMessageBox.information(self, _("Elimina"), message)
+            return
+        scope = _("Questo e i successivi") if following else _("Solo questo evento")
+        if event["recurring"]:
+            message += "\n" + _("Nel calendario web scegli «{scope}».", scope=scope)
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle(_("Elimina"))
+        dialog.setText(message)
+        browser = dialog.addButton(_("Apri il calendario web"), QMessageBox.AcceptRole)
+        cancel = dialog.addButton(_("Annulla"), QMessageBox.RejectRole)
+        dialog.setDefaultButton(cancel)
+        dialog.setEscapeButton(cancel)
+        dialog.exec()
+        if dialog.clickedButton() == browser:
+            open_url(event["link"])
 
     def tasks(self):
         return self.store.data["tasks"]
@@ -5075,6 +5229,7 @@ class Main(QMainWindow):
             car.set_expanded(bool(store.data.get("wide") or store.data.get("detached")))
         self.tasksp.changed.connect(lambda: (self.calp.paint_days(), self.calp.render_agenda()))
         self.calp.loaded.connect(self.tasksp.set_days)
+        self.tasksp.event_deleted.connect(self.calp.event_deleted)
         self.settings = SettingsPanel(self)
         self.overlay = QScrollArea()
         self.overlay.setWidgetResizable(True)
